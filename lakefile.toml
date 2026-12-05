@@ -1,0 +1,39 @@
+name = "prosys-lint"
+version = "0.1.0"
+defaultTargets = ["ProsysLint", "ProsysLintDriver", "prosys-lint"]
+testDriver = "«prosys-lint-tests»"
+lintDriver = "«prosys-lint»"
+
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.32.0"
+
+# The lint plugin, which the driver loads into each `lean` process that elaborates a linted module.
+[[lean_lib]]
+name = "ProsysLint"
+globs = ["ProsysLint.*"]
+leanOptions = {warningAsError = true}
+
+[[lean_lib]]
+name = "ProsysLintDriver"
+globs = ["ProsysLintDriver.*"]
+leanOptions = {warningAsError = true}
+
+# The lint driver; a package that requires prosys-lint sets `lintDriver = "«prosys-lint»/«prosys-lint»"`.
+[[lean_exe]]
+name = "prosys-lint"
+root = "ProsysLintMain"
+supportInterpreter = true
+leanOptions = {warningAsError = true}
+
+[[lean_lib]]
+name = "ProsysLintTests"
+globs = ["ProsysLintTests.*"]
+leanOptions = {warningAsError = true}
+
+[[lean_exe]]
+name = "prosys-lint-tests"
+root = "ProsysLintTests"
+supportInterpreter = true
+leanOptions = {warningAsError = true}

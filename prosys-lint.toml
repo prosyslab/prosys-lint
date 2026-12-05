@@ -1,0 +1,6 @@
+# prosys-lint checks itself with the rules that it ships.
+
+[[lean]]
+root = "."
+production = ["ProsysLint", "ProsysLintDriver", "ProsysLintMain"]
+tests = ["ProsysLintTests"]
