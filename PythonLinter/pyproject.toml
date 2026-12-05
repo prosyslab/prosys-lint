@@ -1,8 +1,7 @@
 [project]
 name = "prosys-lint"
 version = "0.1.0"
-description = "The Python rules of the prosys-lint catalog, checked with ast; the Lean rules ship as the Lake package of the same repository."
-readme = "README.md"
+description = "The Python rules of the prosys-lint catalog, checked with ast; the Lean rules ship as the Lake package in LeanLinter/ of the same repository."
 requires-python = ">=3.12"
 dependencies = []
 

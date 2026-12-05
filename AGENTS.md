@@ -5,16 +5,20 @@
 prosys-lint checks Lean 4 and Python repositories against one rule catalog. `README.md` describes the
 rules, the configuration and how each linter runs. Keep it consistent with the implementation.
 
-The repository holds two independent packages:
+The repository holds two independent packages, each with its sources and tests in its own directory:
 
-- The Lake package is the Lean linter, written in Lean:
+- `LeanLinter/` is the Lake package of the Lean linter, written in Lean:
   - `ProsysLint/` is the plugin with the syntax rules. It imports only Lean core and Batteries.
   - `ProsysLintDriver/` and `ProsysLintMain.lean` are the `prosys-lint` executable, which `lake lint`
     runs as the lint driver. It resolves the modules with Lake, runs the plugin, checks the
     whole-program rules and compares the findings with the baseline.
   - `ProsysLintTests/` holds the Lean tests, which `lake test` runs.
-- The Python package in `src/prosys_lint/` is the Python linter, written in Python. Its tests live in
-  `tests/`.
+- `PythonLinter/` is the Python package of the Python linter, written in Python. Its sources live in
+  `src/prosys_lint/` and its tests in `tests/`.
+
+The repository root holds only the documentation and the shared settings: `README.md`, this file,
+`.gitignore`, `.pre-commit-config.yaml`, the `Makefile` and `prosys-lint.toml`, which configures the
+check of this repository.
 
 Each package reads only its own section of `prosys-lint.toml`: `[[lean]]` for the Lake package and
 `[python]` for the Python package. Neither package calls the other.

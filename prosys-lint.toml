@@ -1,8 +1,8 @@
 # prosys-lint checks itself with the rules that it ships.
 [python]
-tests = ["tests"]
+tests = ["PythonLinter/tests"]
 
 [[lean]]
-root = "."
+root = "LeanLinter"
 production = ["ProsysLint", "ProsysLintDriver", "ProsysLintMain"]
 tests = ["ProsysLintTests"]

@@ -3,6 +3,8 @@ version = "0.1.0"
 defaultTargets = ["ProsysLint", "ProsysLintDriver", "prosys-lint"]
 testDriver = "«prosys-lint-tests»"
 lintDriver = "«prosys-lint»"
+# This repository keeps the configuration of its own check at the repository root.
+lintDriverArgs = ["--config", "../prosys-lint.toml"]
 
 [[require]]
 name = "batteries"
