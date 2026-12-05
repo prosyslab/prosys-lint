@@ -1,0 +1,263 @@
+# prosys-lint
+
+prosys-lint checks Lean 4 and Python repositories against one rule catalog. The rules target code that
+hides failures, dead or copied code, and weak tests.
+
+This repository holds two independent linters that share the catalog below:
+
+- The Lean linter is a Lake package written in Lean. `lake lint` runs its `prosys-lint` executable as
+  the lint driver of a package. The driver loads the `ProsysLint` plugin into `lean`, checks the
+  whole program and runs Batteries' linters.
+- The Python linter is a Python package written in Python. Its `prosys-lint` command parses the
+  Python files of a repository with `ast`.
+
+A repository configures both linters in one `prosys-lint.toml` at its root. The Lean linter reads only
+the `[[lean]]` tables, and the Python linter reads only the `[python]` table.
+
+## Rules
+
+The configuration assigns each Lean module to one scope: `production`, `tests` or `proofs`. Python
+files below the configured test directories are tests; the other Python files are production code.
+
+The Lean linter checks the rules in three layers:
+
+- `lean`: the plugin checks each command while the driver elaborates the module again, and the
+  driver checks L9 on the Lake targets;
+- `environment`: the driver imports the compiled modules and checks the whole program;
+- `batteries`: Batteries' `runLinter` checks each module of the default targets.
+
+| ID | Rule | Linter | Scope | Exception |
+| --- | --- | --- | --- | --- |
+| L1 | No `partial def` | Lean (`lean`) | all | allow comment |
+| L2 | No `import all` | Lean (`lean`) | all | allow comment |
+| L3 | No term or tactic `match` inside a `match`, no `fun` or `·` function inside a `fun` | Lean (`lean`) | all | allow comment |
+| L4 | No panicking operation: identifiers ending in `!`, `xs[i]!`, `panic!`, `unreachable!`, `assert!` | Lean (`lean`) | production | allow comment |
+| L5 | Tests do not use the system temporary directory | Lean (`lean`), Python | tests | allow comment |
+| L6 | `pytest.raises` names the expected message with `match=` | Python | tests | allow comment |
+| L7 | A one-line `--` or `#` comment stands immediately above each test | Lean (`lean`), Python | tests | allow comment |
+| L8 | No `fun x => x` | Lean (`lean`) | all | allow comment |
+| L9 | Production and proof libraries, and executables whose root module has one of these scopes, set `leanOptions = {warningAsError = true}` | Lean (`lean`) | production, proofs | allow comment in the Lake configuration |
+| E1 | No `Except.toOption`, `Except.toBool`, `Except.isOk`, `.error _` alternatives, `if let .ok` or `let .ok ... \|` | Lean (`lean`) | production | allow comment |
+| E2 | `try` (in `do` blocks and as a term) and broad Python `except` only at reviewed boundaries | Lean (`lean`), Python | production (Lean), all (Python) | allow comment |
+| E3 | Lean failure assertions check the diagnostic: no negated `isOk` or `toBool`, no `.error _` alternative, no `if e.isOk then throw`, no `e.toOption.isNone` | Lean (`lean`) | tests | allow comment |
+| E4 | `Array.all` and `List.all` sit in a conjunction with a size query or a negated emptiness query | Lean (`lean`) | tests | allow comment |
+| E5 | No definition whose value eta-reduces to another constant | Lean (`environment`) | production | baseline entry with `reason` |
+| E6 | No definition parameter named `_x` | Lean (`lean`) | production | allow comment |
+| D1 | Every definition and type that is not a proposition is reachable from a production executable's `main` or a runtime registration | Lean (`environment`) | production | baseline entry with `reason` |
+| D3 | No two definitions with the same normalized value | Lean (`environment`) | production, tests | baseline entry with `reason` |
+| D4 | No `rfl` theorem that no declaration uses | Lean (`environment`) | production, proofs | baseline entry with `reason` |
+| D5 | No docstring shared by two declarations | Lean (`environment`) | production | baseline entry with `reason` |
+
+### Exceptions
+
+- An allow comment on the reported line exempts the findings of one rule on that line. Its reason
+  must not be empty:
+  - `-- prosys-lint: allow <ID> <reason>` in Lean and in `lakefile.lean`;
+  - `# prosys-lint: allow <ID> <reason>` in Python and in `lakefile.toml`.
+- The reported line is the line that the linter prints:
+  - for L2, the `import` line;
+  - for L7, the first line of the test case: the first decorator in Python, and the docstring line
+    of a `#guard_msgs` in Lean;
+  - for L9, the `name = "..."` line of the target in `lakefile.toml`, or the line that declares the
+    target in `lakefile.lean`.
+- An environment finding takes a baseline entry with a non-empty `reason` instead. The baseline
+  accepts no other rule.
+- Batteries linters take Batteries' own exceptions, such as the `nolint` attribute.
+- The plugin registers no options, so `set_option` cannot switch a rule off. A repository turns a rule
+  off with `ignore` in the configuration.
+
+## Configuration
+
+Both linters read `prosys-lint.toml` in the working directory, or the file that `--config` names.
+Paths in the file are relative to its directory. So are the paths in the findings and in the
+baseline entries.
+
+```toml
+# Read by the Python linter. Omit the table in a repository without Python code.
+[python]
+# Directories whose Python files are tests.
+tests = ["tests"]
+# Optional: fnmatch patterns of Python files that no rule checks.
+exclude = ["tests/data/*"]
+# Optional: Python rules that this repository does not check.
+ignore = []
+
+# Read by the Lean linter: one table per Lake package.
+[[lean]]
+# The directory of the package's Lake configuration.
+root = "."
+# Module roots per scope.
+production = ["App", "Main"]
+tests = ["AppTests"]
+proofs = ["AppProof"]
+# Optional: the baseline file. The default is prosys-lint-baseline.json in the package directory.
+baseline = "prosys-lint-baseline.json"
+# Optional: Lean rules that this package does not check.
+ignore = []
+# Optional, true by default: run the environment layer on this package.
+environment = true
+# Optional, true by default: run Batteries' linters on this package.
+batteries = true
+```
+
+The Lean driver uses the `[[lean]]` table whose `root` is the directory of the package that runs
+`lake lint`. A module root is one of the following:
+
+- a `lean_lib` with `globs = ["NAME.*"]`. It adds the module `NAME` and every module below `NAME/`;
+- a `lean_lib` without `globs` and `roots`. It adds the module `NAME`;
+- the `root` of a `lean_exe`. It adds that module, whose source may lie outside the package directory
+  through `srcDir`.
+
+The driver supports `lakefile.toml` and `lakefile.lean`. D1 starts from the production executables,
+whose root module has the production scope. The `main` of a test executable keeps no code alive.
+
+## Use in a project
+
+### Lean
+
+1. Require the Lake package and set it as the lint driver in `lakefile.toml`:
+
+   ```toml
+   lintDriver = "«prosys-lint»/«prosys-lint»"
+
+   [[require]]
+   name = "prosys-lint"
+   git = "<URL of this repository>"
+   rev = "<commit>"
+   ```
+
+   In `lakefile.lean`, write `lintDriver := "«prosys-lint»/«prosys-lint»"` in the `package`
+   declaration. Lake reads the value as a Lean name, so the guillemets must enclose each part that
+   contains `-`. Without them, Lake reports an unknown executable.
+2. If the package lies in a subdirectory of the repository, pass the configuration at the repository
+   root to the driver:
+
+   ```toml
+   lintDriverArgs = ["--config", "../prosys-lint.toml"]
+   ```
+
+3. Run `lake lint` in the package directory.
+
+| Command | Effect |
+| --- | --- |
+| `lake lint` | Runs the configured layers and compares the findings with the baseline |
+| `lake lint -- --layers lean,environment` | Runs only the named layers; baseline entries count only when the environment layer runs |
+| `lake lint -- --no-baseline` | Requires zero findings |
+| `lake lint -- baseline` | Rewrites the baseline from the current environment findings |
+
+`--jobs` sets the number of module processes that run at a time. The default is the number of
+hardware threads. `lake lint` exits with these codes:
+
+- 1 on a finding that the baseline does not list, on a stale baseline entry or on a failed Batteries
+  module;
+- 2 on an invalid configuration or a failed build.
+
+### Python
+
+1. Install the Python package as a development dependency.
+2. Run `prosys-lint` in the repository root. `--config` names another configuration file.
+
+The Python linter checks the tracked and untracked Python files that Git does not ignore. It exits
+with 1 on a finding and with 2 on an invalid configuration or a Python file that it cannot parse.
+
+### pre-commit
+
+The repository defines the hook `prosys-lint-python` in `.pre-commit-hooks.yaml`:
+
+```yaml
+- repo: <URL of this repository>
+  rev: <commit>
+  hooks:
+    - id: prosys-lint-python
+```
+
+A Lean package runs `lake lint` in a local hook, because each Lake package of a repository has its
+own directory and toolchain.
+
+## Baseline workflow
+
+The baseline holds the reviewed exceptions of the environment rules of one Lake package.
+
+- A new finding fails `lake lint`. Fix it, or write the exception of its rule.
+- A baseline entry without a finding also fails the check. Run `lake lint -- baseline` to remove it.
+- `lake lint -- baseline` rewrites the baseline from the current environment findings and keeps each
+  `reason`. It records no syntax finding. It fails in these cases:
+  - a finding still needs a fix or an allow comment;
+  - a new entry still needs a `reason`;
+  - the configuration turns the environment layer off.
+- Write the reason into each new entry, then review the diff of the baseline like code.
+- The key of an entry is the path, the rule and the subject. The subject contains the declaration
+  name or, for other commands, the command kind and a hash of the command text. Line numbers are not
+  part of the key, and two entries with one key add up.
+
+## How the Lean linter runs
+
+`lake lint` builds the driver and runs it in the package directory. Lake passes its own environment:
+`LAKE` and `LEAN` name the tools, and `LEAN_PATH` names the build outputs of the workspace. The driver
+does these steps:
+
+1. It loads the Lake workspace and resolves the configured module roots.
+2. It builds the targets of the linted modules with `$LAKE build`.
+3. It builds and locates the plugin and `runLinter` with `$LAKE query`.
+4. It runs the layers.
+
+### Plugin
+
+- For each linted module, the driver copies Lake's setup `.lake/build/ir/<module>.setup.json` to
+  `.lake/build/prosys-lint/<module>/setup.json` and adds the plugin. Then it runs
+  `$LEAN <file> --setup <copy>`, which writes no build output. Up to `--jobs` modules run at a time,
+  with one progress line per module.
+- The driver passes the scope of the module in `PROSYS_LINT_SCOPE` and the findings directory in
+  `PROSYS_LINT_OUTPUT`. The plugin lints nothing without a scope.
+- A module runs again only when its key changes. The key consists of Lake's input hash `depHash`, the
+  hash of the plugin library and the scope of the module. `.lake/build/prosys-lint/<module>/inputs.key`
+  stores the key of the last successful run. The first run elaborates every linted module, so it also
+  runs `#eval` tests again.
+- Lean lints commands on separate tasks, so each command with findings writes its own file. At the end
+  of the input, the module linter writes `done.json` with these contents:
+  - the FNV-1a hash of the source;
+  - the findings of the module header (L2);
+  - the test cases without an intent comment (L7).
+- The driver accepts a module only when the hash in `done.json` matches the current source.
+- Lean runs command linters on the inner command of `#guard_msgs in`, never on the wrapper. So the
+  module linter checks L7 over the top-level commands, where the wrapper carries the comment.
+- The plugin writes nothing in the editor (`Elab.inServer`). The editor checks a file again from the
+  edit point on, so its findings would replace the complete findings of a lint run.
+
+### Environment layer
+
+- The driver starts copies of itself as child processes, which import the compiled modules with the
+  `LEAN_PATH` of `lake lint`.
+- Executables with clashing `main` definitions cannot share one environment. So each child imports
+  one executable root or one library root, and a last child imports the modules that these groups
+  leave out. One imported environment can take gigabytes, so no process imports two groups.
+- D1 starts from the `main` definitions of the production executables, and from declarations in the
+  modules that a production executable or library loads at run time:
+  - parsers, elaborators, macros, formatters, parenthesizers and syntax categories;
+  - the targets of `@[combinator_formatter]` and `@[combinator_parenthesizer]`;
+  - initializers, exports and instances.
+- D3 compares hashes of values whose universe parameters are renamed by position and whose own
+  matchers and helpers are inlined three levels deep. It ignores values with fewer than 30 Lean
+  objects.
+
+### Batteries layer
+
+The driver builds the default targets, then runs `runLinter --no-build <module>` for each module of
+the default targets. Up to `--jobs` modules run at a time.
+
+## Limits
+
+- D1 cannot see names that code builds from strings at run time.
+- Instances are D1 roots, so a dead type with a derived instance stays reachable.
+- E4 accepts a size query of any collection in the conjunction, not only of the receiver of `all`.
+
+## Development
+
+This repository must pass its own rules. `make check` runs these commands:
+
+- `lake test`: the Lean tests in `ProsysLintTests/`. `lake test -- <text>` runs the tests whose names
+  contain the text.
+- `uv run pytest`: the Python tests in `tests/`.
+- `lake lint`, `ruff` and `uv run prosys-lint`: the checks of this repository.
+
+The tests create their temporary files below `tmp/`.
