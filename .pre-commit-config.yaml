@@ -1,0 +1,10 @@
+repos:
+  - repo: local
+    hooks:
+      - id: make-check
+        name: make check
+        entry: bash -c 'unset $(git rev-parse --local-env-vars) && exec make check'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]

@@ -1,0 +1,8 @@
+# The hook that other repositories use; it checks the Python files against the [python] table of
+# their prosys-lint.toml. A Lean package runs `lake lint` in a local hook of its own repository.
+- id: prosys-lint-python
+  name: prosys-lint (Python rules)
+  entry: prosys-lint
+  language: python
+  pass_filenames: false
+  always_run: true

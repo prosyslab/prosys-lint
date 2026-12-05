@@ -1,0 +1,28 @@
+[project]
+name = "prosys-lint"
+version = "0.1.0"
+description = "The Python rules of the prosys-lint catalog, checked with ast; the Lean rules ship as the Lake package of the same repository."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+prosys-lint = "prosys_lint.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest==9.1.1", "ruff==0.16.4"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["tmp"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

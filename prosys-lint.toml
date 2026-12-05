@@ -1,4 +1,6 @@
 # prosys-lint checks itself with the rules that it ships.
+[python]
+tests = ["tests"]
 
 [[lean]]
 root = "."
