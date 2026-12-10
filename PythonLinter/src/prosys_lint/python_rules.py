@@ -221,7 +221,9 @@ def python_findings(
             tree = ast.parse(source, filename=str(path))
         except (OSError, SyntaxError, ValueError) as error:
             raise LintError(f"cannot parse {path}: {error}") from error
-        rules = PythonRules(path, source.splitlines(), is_test_file(path, code))
+        # `read_text` turns every line ending into `\n`, and `ast` counts only those. `splitlines`
+        # would also split on separators such as U+2028 inside a string and shift later lines.
+        rules = PythonRules(path, source.split("\n"), is_test_file(path, code))
         rules.visit(tree)
         findings.extend(rules.findings)
     return findings

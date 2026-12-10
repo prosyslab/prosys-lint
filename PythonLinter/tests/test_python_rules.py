@@ -157,6 +157,30 @@ def test_python_tightened_rules_and_decorator_allow(repository_tmp: Path) -> Non
     ]
 
 
+# Line separators that `ast` does not count, such as U+2028 in a string, shift no later line.
+def test_python_rules_count_lines_like_ast(repository_tmp: Path) -> None:
+    findings = python_rule_findings(
+        repository_tmp,
+        "tests/test_separators.py",
+        """\
+        TEXT = "a\vb\fc\x1cd\x1de\x1ef\x85g\u2028h\u2029i"
+
+
+        # The separators above leave this comment on the line just above the test.
+        def test_text():
+            assert TEXT
+
+
+        def test_without_comment():
+            try:
+                pass
+            except Exception:  # prosys-lint: allow E2 the allow lookup also reads the right line
+                pass
+        """,
+    )
+    assert findings == [("L7", 9, "test_without_comment|missing intent comment")]
+
+
 # The rules see untracked files that Git does not ignore, and skip the excluded patterns.
 def test_python_files_follow_git_and_exclusions(repository_tmp: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=repository_tmp, check=True)
