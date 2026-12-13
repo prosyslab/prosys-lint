@@ -1,6 +1,7 @@
 """The Python rules, which parse the tracked and untracked Python files of a repository with `ast`.
 
-They follow the import names of `tempfile` and `pytest.raises`, such as `import tempfile as scratch`.
+They follow import aliases (such as `import tempfile as scratch`, `import shutil as fs`, and
+`from contextlib import suppress`) and separate test files from production code via `prosys-lint.toml`.
 """
 
 from __future__ import annotations
@@ -12,7 +13,38 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from prosys_lint.config import PythonCode
+from prosys_lint.error_rules import (
+    ExceptionHierarchy,
+    check_production_assert,
+    check_reflection_and_bypasses,
+    check_rmtree_ignore_errors,
+    check_suppress_call,
+    check_try_handlers,
+    collect_exception_hierarchy,
+    local_class_symbols,
+    module_name_for_path,
+    resolve_relative_module,
+)
 from prosys_lint.findings import Finding, LintError, allowed, line_text
+from prosys_lint.redundancy_rules import (
+    ModuleRecord,
+    annotation_head,
+    check_class_declarations,
+    check_empty_field_call,
+    check_module_declarations,
+    check_module_duplicate_bodies,
+    check_tautologies_and_idioms,
+    check_zero_arg_constant_function,
+    collect_repo_class_field_heads,
+    collect_repo_enums,
+    collect_repo_imported_names,
+    repo_duplicate_findings,
+)
+from prosys_lint.structure_rules import (
+    check_comments_and_banners,
+    check_complexity_evasion,
+    check_nested_definition,
+)
 
 NON_INTENT_COMMENT = re.compile(r"^#\s*(?:$|noqa\b|type:\s*ignore\b|pragma:\s*no\s+cover\b)")
 TEMPORARY_FUNCTIONS = {
@@ -76,22 +108,78 @@ def caught_names(handler: ast.ExceptHandler) -> list[str]:
     return names
 
 
+def build_parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    """Maps every child AST node to its direct parent."""
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    return parents
+
+
+def _exact_annotation(annotation: ast.expr | None) -> str | None:
+    if isinstance(annotation, ast.Name):
+        return annotation.id
+    if isinstance(annotation, ast.Attribute):
+        return annotation.attr
+    return None
+
+
 class PythonRules(ast.NodeVisitor):
     """Collects the Python rule findings of one file."""
 
-    def __init__(self, path: PurePosixPath, lines: list[str], test_file: bool) -> None:
+    def __init__(
+        self,
+        path: PurePosixPath,
+        lines: list[str],
+        test_file: bool,
+        *,
+        parents: dict[ast.AST, ast.AST],
+        exception_hierarchy: ExceptionHierarchy,
+        local_classes: dict[str, str],
+        repo_enums: dict[str, frozenset[str]],
+        repo_class_fields: dict[str, dict[str, str]],
+    ) -> None:
         self.path = path
         self.lines = lines
         self.test_file = test_file
+        self.parents = parents
+        self.exception_hierarchy = exception_hierarchy
+        self.module_name = module_name_for_path(path, exception_hierarchy.init_dirs)
+        self.is_package = path.name == "__init__.py"
+        self.local_classes = local_classes
+        self.repo_enums = repo_enums
+        self.repo_class_fields = repo_class_fields
         self.scope: list[str] = []
+        self.class_depth = 0
+        self.function_stack: list[str] = []
+        self.param_stack: list[set[str]] = []
+        self.var_exact_stack: list[dict[str, str]] = [{}]
+        self.var_head_stack: list[dict[str, str]] = [{}]
+        self.class_exact_stack: list[dict[str, str]] = [{}]
+        self.class_head_stack: list[dict[str, str]] = [{}]
+        self.imported_modules: set[str] = set()
+        self.module_aliases: dict[str, str] = {}
+        self.imported_symbols: dict[str, str] = {}
         self.temporary_modules: set[str] = {"tempfile"}
         self.temporary_names: set[str] = set()
         self.pytest_modules: set[str] = {"pytest"}
         self.raises_names: set[str] = set()
+        self.suppress_modules: set[str] = {"contextlib"}
+        self.suppress_names: set[str] = set()
+        self.shutil_modules: set[str] = {"shutil"}
+        self.rmtree_names: set[str] = set()
+        self.json_modules: set[str] = {"json"}
+        self.field_names: set[str] = set()
         self.findings: list[Finding] = []
 
     def report(
-        self, rule: str, node: ast.AST, detail: str, message: str, line: int | None = None
+        self,
+        rule: str,
+        node: ast.AST | None,
+        detail: str,
+        message: str,
+        line: int | None = None,
     ) -> None:
         reported_line = line if line is not None else getattr(node, "lineno")
         if allowed(line_text(self.lines, reported_line), rule):
@@ -101,15 +189,53 @@ class PythonRules(ast.NodeVisitor):
             Finding(rule, self.path.as_posix(), reported_line, f"{context}|{detail}", message)
         )
 
+    def current_params(self) -> set[str]:
+        return self.param_stack[-1] if self.param_stack else set()
+
+    def generic_visit(self, node: ast.AST) -> None:
+        if not self.test_file:
+            check_complexity_evasion(node, self.parents, self.report)
+            check_tautologies_and_idioms(
+                node,
+                self.json_modules,
+                self.repo_enums,
+                self.current_params(),
+                self.var_exact_stack[-1],
+                self.var_head_stack[-1],
+                self.class_exact_stack[-1],
+                self.class_head_stack[-1],
+                self.repo_class_fields,
+                self.report,
+            )
+        super().generic_visit(node)
+
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
+            local = alias.asname or alias.name.split(".", 1)[0]
+            self.imported_modules.add(local)
+            self.module_aliases[alias.asname or alias.name] = alias.name
             if alias.name == "tempfile":
                 self.temporary_modules.add(alias.asname or alias.name)
             if alias.name == "pytest":
                 self.pytest_modules.add(alias.asname or alias.name)
+            if alias.name == "contextlib":
+                self.suppress_modules.add(alias.asname or alias.name)
+            if alias.name == "shutil":
+                self.shutil_modules.add(alias.asname or alias.name)
+            if alias.name == "json":
+                self.json_modules.add(alias.asname or alias.name)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        target_module = resolve_relative_module(
+            self.module_name, self.is_package, node.level, node.module
+        )
+        if target_module:
+            for alias in node.names:
+                if alias.name != "*":
+                    self.imported_symbols[alias.asname or alias.name] = (
+                        f"{target_module}.{alias.name}"
+                    )
         if node.module == "tempfile":
             self.temporary_names.update(
                 alias.asname or alias.name
@@ -120,19 +246,80 @@ class PythonRules(ast.NodeVisitor):
             self.raises_names.update(
                 alias.asname or alias.name for alias in node.names if alias.name == "raises"
             )
+        if node.module == "contextlib":
+            self.suppress_names.update(
+                alias.asname or alias.name for alias in node.names if alias.name == "suppress"
+            )
+        if node.module == "shutil":
+            self.rmtree_names.update(
+                alias.asname or alias.name for alias in node.names if alias.name == "rmtree"
+            )
+        if node.module in {"pydantic", "dataclasses"}:
+            self.field_names.update(
+                alias.asname or alias.name for alias in node.names if alias.name == "Field"
+            )
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.scope.append(node.name)
+        self.class_depth += 1
+        exact_fields: dict[str, str] = {}
+        head_fields: dict[str, str] = {}
+        for stmt in node.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                exact = _exact_annotation(stmt.annotation)
+                if exact is not None:
+                    exact_fields[stmt.target.id] = exact
+                head = annotation_head(stmt.annotation)
+                if head is not None:
+                    head_fields[stmt.target.id] = head
+        self.class_exact_stack.append(exact_fields)
+        self.class_head_stack.append(head_fields)
+        if not self.test_file:
+            check_class_declarations(node, self.report)
         self.generic_visit(node)
+        self.class_head_stack.pop()
+        self.class_exact_stack.pop()
+        self.class_depth -= 1
         self.scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        in_class = self.class_depth > 0 and isinstance(self.parents.get(node), ast.ClassDef)
+        if not self.test_file:
+            check_nested_definition(node, self.parents, self.report)
+            check_zero_arg_constant_function(node, in_class, self.report)
         self.scope.append(node.name)
+        self.function_stack.append(node.name)
+        all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        params = {arg.arg for arg in all_args if arg.arg not in {"self", "cls"}}
+        self.param_stack.append(params)
+        var_exact = dict(self.var_exact_stack[-1])
+        var_head = dict(self.var_head_stack[-1])
+        for arg in all_args:
+            exact = _exact_annotation(arg.annotation)
+            if exact is not None:
+                var_exact[arg.arg] = exact
+            else:
+                var_exact.pop(arg.arg, None)
+            head = annotation_head(arg.annotation)
+            if head is not None:
+                var_head[arg.arg] = head
+            else:
+                var_head.pop(arg.arg, None)
+        for stmt in node.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                exact = _exact_annotation(stmt.annotation)
+                if exact is not None:
+                    var_exact[stmt.target.id] = exact
+                head = annotation_head(stmt.annotation)
+                if head is not None:
+                    var_head[stmt.target.id] = head
+        self.var_exact_stack.append(var_exact)
+        self.var_head_stack.append(var_head)
         if self.test_file and node.name.startswith("test_"):
             self.check_intent_comment(node)
         if self.test_file:
-            for argument in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+            for argument in all_args:
                 if argument.arg in TEMPORARY_FIXTURES:
                     self.report(
                         "L5",
@@ -141,6 +328,10 @@ class PythonRules(ast.NodeVisitor):
                         "Create temporary files below the repository tmp/ directory.",
                     )
         self.generic_visit(node)
+        self.var_head_stack.pop()
+        self.var_exact_stack.pop()
+        self.param_stack.pop()
+        self.function_stack.pop()
         self.scope.pop()
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -159,6 +350,27 @@ class PythonRules(ast.NodeVisitor):
             line=first,
         )
 
+    def _symbol_map(self) -> dict[str, str]:
+        return {**self.imported_symbols, **self.local_classes}
+
+    def visit_Try(self, node: ast.Try | ast.TryStar) -> None:
+        if not self.test_file:
+            check_try_handlers(
+                node,
+                self.exception_hierarchy,
+                self._symbol_map(),
+                self.module_aliases,
+                self.report,
+            )
+        self.generic_visit(node)
+
+    visit_TryStar = visit_Try
+
+    def visit_Assert(self, node: ast.Assert) -> None:
+        if not self.test_file:
+            check_production_assert(node, self.parents, self.report)
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
         if self.test_file and self.is_raises_call(node.func):
             if is_none_or_empty_string(keyword_value(node, "match")):
@@ -176,6 +388,26 @@ class PythonRules(ast.NodeVisitor):
                     "tempfile",
                     "Pass dir= with a directory below the repository tmp/ directory.",
                 )
+        if not self.test_file:
+            if self.is_suppress_call(node.func):
+                check_suppress_call(
+                    node,
+                    self.exception_hierarchy,
+                    self._symbol_map(),
+                    self.module_aliases,
+                    self.report,
+                )
+            if self.is_rmtree_call(node.func):
+                check_rmtree_ignore_errors(node, self.report)
+            enclosing_function = self.function_stack[-1] if self.function_stack else None
+            check_reflection_and_bypasses(
+                node,
+                self.parents,
+                self.imported_modules,
+                enclosing_function,
+                self.report,
+            )
+            check_empty_field_call(node, self.field_names, self.report)
         self.generic_visit(node)
 
     def is_raises_call(self, function: ast.AST) -> bool:
@@ -190,11 +422,24 @@ class PythonRules(ast.NodeVisitor):
             )
         return isinstance(function, ast.Name) and function.id in self.temporary_names
 
+    def is_suppress_call(self, function: ast.AST) -> bool:
+        if isinstance(function, ast.Attribute) and function.attr == "suppress":
+            return (
+                isinstance(function.value, ast.Name) and function.value.id in self.suppress_modules
+            )
+        return isinstance(function, ast.Name) and function.id in self.suppress_names
+
+    def is_rmtree_call(self, function: ast.AST) -> bool:
+        if isinstance(function, ast.Attribute) and function.attr == "rmtree":
+            return isinstance(function.value, ast.Name) and function.value.id in self.shutil_modules
+        return isinstance(function, ast.Name) and function.id in self.rmtree_names
+
     def visit_Constant(self, node: ast.Constant) -> None:
         if self.test_file and isinstance(node.value, str) and node.value.startswith("/tmp"):
             self.report(
                 "L5", node, "/tmp", "Create temporary files below the repository tmp/ directory."
             )
+        self.generic_visit(node)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         for name in caught_names(node):
@@ -214,7 +459,7 @@ def is_test_file(path: PurePosixPath, code: PythonCode) -> bool:
 def python_findings(
     repository: Path, code: PythonCode, paths: list[PurePosixPath]
 ) -> list[Finding]:
-    findings = []
+    parsed: list[tuple[PurePosixPath, str, list[str], ast.Module, bool]] = []
     for path in paths:
         try:
             source = (repository / path).read_text()
@@ -223,7 +468,40 @@ def python_findings(
             raise LintError(f"cannot parse {path}: {error}") from error
         # `read_text` turns every line ending into `\n`, and `ast` counts only those. `splitlines`
         # would also split on separators such as U+2028 inside a string and shift later lines.
-        rules = PythonRules(path, source.split("\n"), is_test_file(path, code))
+        parsed.append((path, source, source.split("\n"), tree, is_test_file(path, code)))
+
+    all_trees = [tree for _, _, _, tree, _ in parsed]
+    all_modules = [(path, tree) for path, _, _, tree, _ in parsed]
+    production_records = [
+        ModuleRecord(path, lines, tree)
+        for path, _, lines, tree, test_file in parsed
+        if not test_file
+    ]
+    exception_hierarchy = collect_exception_hierarchy(all_modules)
+    repo_enums = collect_repo_enums(production_records)
+    repo_class_fields = collect_repo_class_field_heads(production_records)
+    imported_across_repo = collect_repo_imported_names(all_trees)
+
+    findings: list[Finding] = []
+    for path, source, lines, tree, test_file in parsed:
+        parents = build_parent_map(tree)
+        mod_name = module_name_for_path(path, exception_hierarchy.init_dirs)
+        rules = PythonRules(
+            path,
+            lines,
+            test_file,
+            parents=parents,
+            exception_hierarchy=exception_hierarchy,
+            local_classes=local_class_symbols(tree, mod_name),
+            repo_enums=repo_enums,
+            repo_class_fields=repo_class_fields,
+        )
+        if not test_file:
+            check_comments_and_banners(source, rules.report)
+            check_module_declarations(path, tree, imported_across_repo, rules.report)
+            check_module_duplicate_bodies(tree, rules.report)
         rules.visit(tree)
         findings.extend(rules.findings)
+
+    findings.extend(repo_duplicate_findings(production_records))
     return findings

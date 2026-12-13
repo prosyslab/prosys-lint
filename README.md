@@ -37,16 +37,26 @@ The Lean linter checks the rules in three layers:
 | L7 | A one-line `--` or `#` comment stands immediately above each test | Lean (`lean`), Python | tests | allow comment |
 | L8 | No `fun x => x` | Lean (`lean`) | all | allow comment |
 | L9 | Production and proof libraries, and executables whose root module has one of these scopes, set `leanOptions = {warningAsError = true}` | Lean (`lean`) | production, proofs | allow comment in the Lake configuration |
+| L10 | No complexity-evasion expressions: nested or callable ternaries, ternary augmented assignment with an empty collection/string branch, conditional empty-dict `**{}` unpacking, single-element tuple comprehension binding, nested lambdas, multi-call tuple lambdas, identity or bare-name zero-arg eta-reducible lambdas, or lambda default arguments | Python | production | allow comment |
+| L11 | No nested `def` inside a loop, nested at function depth 2+ (excluding returned decorator factories), or mutating outer locals with `nonlocal` | Python | production | allow comment |
+| L12 | No bare `# noqa`, unreasoned `# noqa`, `# noqa` for complexity/import-cycle rules (`PLR0911`–`PLR0915`, `PLC0415`), or trailing comment-only EOF section banners | Python | production | allow comment |
 | E1 | No `Except.toOption`, `Except.toBool`, `Except.isOk`, `.error _` alternatives, `if let .ok` or `let .ok ... \|` | Lean (`lean`) | production | allow comment |
 | E2 | `try` (in `do` blocks and as a term) and broad Python `except` only at reviewed boundaries | Lean (`lean`), Python | production (Lean), all (Python) | allow comment |
 | E3 | Lean failure assertions check the diagnostic: no negated `isOk` or `toBool`, no `.error _` alternative, no `if e.isOk then throw`, no `e.toOption.isNone` | Lean (`lean`) | tests | allow comment |
 | E4 | `Array.all` and `List.all` sit in a conjunction with a size query or a negated emptiness query | Lean (`lean`) | tests | allow comment |
 | E5 | No definition whose value eta-reduces to another constant | Lean (`environment`) | production | baseline entry with `reason` |
 | E6 | No definition parameter named `_x` | Lean (`lean`) | production | allow comment |
+| E7 | No silent exception swallowing: no `except ...: pass`/`continue`/`...`, `contextlib.suppress`, or `shutil.rmtree(..., ignore_errors=True)` | Python | production | allow comment |
+| E8 | No redundant, shadowed, duplicate, no-op re-raising, or catch-and-filter `except` handlers | Python | production | allow comment |
+| E9 | No speculative 3-arg constant `getattr`, `object.__setattr__`/`object.__new__` outside object lifecycle dunders, `**x.__dict__` unpacking, or `isinstance(x, (int, float))` without a `bool` guard | Python | production | allow comment |
+| E10 | No `assert` statements in production code (outside `if TYPE_CHECKING:`) | Python | production | allow comment |
 | D1 | Every definition and type that is not a proposition is reachable from a production executable's `main` or a runtime registration | Lean (`environment`) | production | baseline entry with `reason` |
 | D3 | No two definitions with the same normalized value | Lean (`environment`) | production, tests | baseline entry with `reason` |
 | D4 | No `rfl` theorem that no declaration uses | Lean (`environment`) | production, proofs | baseline entry with `reason` |
 | D5 | No docstring shared by two declarations | Lean (`environment`) | production | baseline entry with `reason` |
+| D6 | No duplicate normalized function/method bodies in one module, duplicate non-trivial docstrings across distinct declarations, or duplicate `Protocol` definitions | Python | production | allow comment |
+| D7 | No unused `TypeVar`/`ParamSpec`/`TypeVarTuple`, zero-arg constant-returning functions, public-as-private import aliases, mixed or split imports, class fields after methods, uninitialized `self.x: T` in `__init__`, undeclared dataclass attributes assigned in methods, empty `Field()`, or legacy `(str, Enum)` | Python | production | allow comment |
+| D8 | No tautological or redundant idioms: `a == b or a.is_relative_to(b)`, `.decode().encode()` round-trips, `x = y if c else x`, `x if x else y`, `json.dumps` on plain string literals, redundant collection wraps (`*tuple(gen)`, `join(tuple(gen))`, `len([...])`, `set(frozenset(...))`), `model_validate_json(json.dumps(...))`, comprehension shadowing a parameter, assign-then-return, tautological `next(...).attr`, unused `enumerate` element on sized sequences, or exhaustive `Enum` membership checks on typed enum values | Python | production | allow comment |
 
 ### Exceptions
 
