@@ -1,9 +1,9 @@
 # prosys-lint
 
-prosys-lint checks Lean 4 and Python repositories against one rule catalog. The rules target code that
-hides failures, dead or copied code, and weak tests.
+prosys-lint checks Lean 4 and Python repositories.
+The rules target code that hides failures, dead or copied code, and weak tests.
 
-This repository holds two independent linters that share the catalog below:
+This repository holds linters for each language:
 
 - `LeanLinter/` holds the Lean linter, a Lake package written in Lean. `lake lint` runs its
   `prosys-lint` executable as the lint driver of a package. The driver loads the `ProsysLint` plugin
@@ -11,8 +11,87 @@ This repository holds two independent linters that share the catalog below:
 - `PythonLinter/` holds the Python linter, a Python package written in Python. Its `prosys-lint`
   command parses the Python files of a repository with `ast`.
 
-A repository configures both linters in one `prosys-lint.toml` at its root. The Lean linter reads only
-the `[[lean]]` tables, and the Python linter reads only the `[python]` table.
+## Use in a project
+
+### Lean
+
+1. Require the Lake package and set it as the lint driver in `lakefile.toml`:
+
+   ```toml
+   lintDriver = "«prosys-lint»/«prosys-lint»"
+
+   [[require]]
+   name = "prosys-lint"
+   git = "https://github.com/prosyslab/prosys-lint"
+   rev = "<commit>"
+   subDir = "LeanLinter"
+   ```
+
+   In `lakefile.lean`, write `lintDriver := "«prosys-lint»/«prosys-lint»"` in the `package`
+   declaration. Lake reads the value as a Lean name, so the guillemets must enclose each part that
+   contains `-`. Without them, Lake reports an unknown executable.
+2. If the package lies in a subdirectory of the repository, pass the configuration at the repository
+   root to the driver:
+
+   ```toml
+   lintDriverArgs = ["--config", "../prosys-lint.toml"]
+   ```
+
+3. Run `lake lint` in the package directory.
+
+| Command | Effect |
+| --- | --- |
+| `lake lint` | Runs the configured layers and compares the findings with the baseline |
+| `lake lint -- --layers lean,environment` | Runs only the named layers; baseline entries count only when the environment layer runs |
+| `lake lint -- --no-baseline` | Requires zero findings |
+| `lake lint -- baseline` | Rewrites the baseline from the current environment findings |
+
+`--jobs` sets the number of module processes that run at a time. The default is the number of
+hardware threads. `lake lint` exits with these codes:
+
+- 1 on a finding that the baseline does not list, on a stale baseline entry or on a failed Batteries
+  module;
+- 2 on an invalid configuration or a failed build.
+
+### Python
+
+1. Install the Python package from the `PythonLinter/` directory as a development dependency. With
+   uv, add `prosys-lint` to a dependency group and name its source in `pyproject.toml`:
+
+   ```toml
+   [tool.uv.sources]
+   prosys-lint = { git = "https://github.com/prosyslab/prosys-lint", rev = "<commit>", subdirectory = "PythonLinter" }
+   ```
+
+   With pip, write the direct reference
+   `prosys-lint @ git+https://github.com/prosyslab/prosys-lint@<commit>#subdirectory=PythonLinter`.
+2. Run `prosys-lint` in the repository root. `--config` names another configuration file.
+
+The Python linter checks the tracked and untracked Python files that Git does not ignore. It exits
+with 1 on a finding and with 2 on an invalid configuration or a Python file that it cannot parse.
+
+### pre-commit
+
+A repository runs both linters in local hooks of its `.pre-commit-config.yaml`, with the tools that
+its development environment installs. For example:
+
+```yaml
+- repo: local
+  hooks:
+    - id: prosys-lint-python
+      name: prosys-lint (Python rules)
+      entry: uv run --locked prosys-lint
+      language: system
+      pass_filenames: false
+      always_run: true
+    - id: prosys-lint-lean
+      name: prosys-lint (Lean rules)
+      entry: bash -c 'cd <package directory> && exec lake lint'
+      language: system
+      pass_filenames: false
+      always_run: true
+```
+
 
 ## Rules
 
@@ -120,87 +199,6 @@ The Lean driver uses the `[[lean]]` table whose `root` is the directory of the p
 
 The driver supports `lakefile.toml` and `lakefile.lean`. D1 starts from the production executables,
 whose root module has the production scope. The `main` of a test executable keeps no code alive.
-
-## Use in a project
-
-### Lean
-
-1. Require the Lake package and set it as the lint driver in `lakefile.toml`:
-
-   ```toml
-   lintDriver = "«prosys-lint»/«prosys-lint»"
-
-   [[require]]
-   name = "prosys-lint"
-   git = "https://github.com/prosyslab/prosys-lint"
-   rev = "<commit>"
-   subDir = "LeanLinter"
-   ```
-
-   In `lakefile.lean`, write `lintDriver := "«prosys-lint»/«prosys-lint»"` in the `package`
-   declaration. Lake reads the value as a Lean name, so the guillemets must enclose each part that
-   contains `-`. Without them, Lake reports an unknown executable.
-2. If the package lies in a subdirectory of the repository, pass the configuration at the repository
-   root to the driver:
-
-   ```toml
-   lintDriverArgs = ["--config", "../prosys-lint.toml"]
-   ```
-
-3. Run `lake lint` in the package directory.
-
-| Command | Effect |
-| --- | --- |
-| `lake lint` | Runs the configured layers and compares the findings with the baseline |
-| `lake lint -- --layers lean,environment` | Runs only the named layers; baseline entries count only when the environment layer runs |
-| `lake lint -- --no-baseline` | Requires zero findings |
-| `lake lint -- baseline` | Rewrites the baseline from the current environment findings |
-
-`--jobs` sets the number of module processes that run at a time. The default is the number of
-hardware threads. `lake lint` exits with these codes:
-
-- 1 on a finding that the baseline does not list, on a stale baseline entry or on a failed Batteries
-  module;
-- 2 on an invalid configuration or a failed build.
-
-### Python
-
-1. Install the Python package from the `PythonLinter/` directory as a development dependency. With
-   uv, add `prosys-lint` to a dependency group and name its source in `pyproject.toml`:
-
-   ```toml
-   [tool.uv.sources]
-   prosys-lint = { git = "https://github.com/prosyslab/prosys-lint", rev = "<commit>", subdirectory = "PythonLinter" }
-   ```
-
-   With pip, write the direct reference
-   `prosys-lint @ git+https://github.com/prosyslab/prosys-lint@<commit>#subdirectory=PythonLinter`.
-2. Run `prosys-lint` in the repository root. `--config` names another configuration file.
-
-The Python linter checks the tracked and untracked Python files that Git does not ignore. It exits
-with 1 on a finding and with 2 on an invalid configuration or a Python file that it cannot parse.
-
-### pre-commit
-
-A repository runs both linters in local hooks of its `.pre-commit-config.yaml`, with the tools that
-its development environment installs. For example:
-
-```yaml
-- repo: local
-  hooks:
-    - id: prosys-lint-python
-      name: prosys-lint (Python rules)
-      entry: uv run --locked prosys-lint
-      language: system
-      pass_filenames: false
-      always_run: true
-    - id: prosys-lint-lean
-      name: prosys-lint (Lean rules)
-      entry: bash -c 'cd <package directory> && exec lake lint'
-      language: system
-      pass_filenames: false
-      always_run: true
-```
 
 ## Baseline workflow
 
