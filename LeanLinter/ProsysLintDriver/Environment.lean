@@ -662,7 +662,7 @@ def addToGroup {κ : Type} [BEq κ] [Hashable κ] (key : DeclFacts → Option κ
     (groups : Std.HashMap κ (Array DeclFacts)) (facts : DeclFacts)
     : Std.HashMap κ (Array DeclFacts) :=
   match key facts with
-  | some value => groups.insert value ((groups.getD value #[]).push facts)
+  | some value => groups.alter value (fun bucket => some ((bucket.getD #[]).push facts))
   | none => groups
 
 /-- Groups declarations by a key and keeps the groups with at least two members. -/

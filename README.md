@@ -136,6 +136,21 @@ The Lean linter checks the rules in three layers:
 | D6 | No duplicate normalized function/method bodies in one module, duplicate non-trivial docstrings across distinct declarations, or duplicate `Protocol` definitions | Python | production | allow comment |
 | D7 | No unused `TypeVar`/`ParamSpec`/`TypeVarTuple`, zero-arg constant-returning functions, public-as-private import aliases, mixed or split imports, class fields after methods, uninitialized `self.x: T` in `__init__`, undeclared dataclass attributes assigned in methods, empty `Field()`, or legacy `(str, Enum)` | Python | production | allow comment |
 | D8 | No tautological or redundant idioms: `a == b or a.is_relative_to(b)`, `.decode().encode()` round-trips, `x = y if c else x`, `x if x else y`, `json.dumps` on plain string literals, redundant collection wraps (`*tuple(gen)`, `join(tuple(gen))`, `len([...])`, `set(frozenset(...))`), `model_validate_json(json.dumps(...))`, comprehension shadowing a parameter, assign-then-return, tautological `next(...).attr`, unused `enumerate` element on sized sequences, or exhaustive `Enum` membership checks on typed enum values | Python | production | allow comment |
+| D9 | No `Array.size` of `Array.filter`, including field and pipe notation | Lean (`lean`) | production | allow comment |
+| D10 | No `Std.HashMap.insert m k ((m.getD k #[]).push v)`, including `m[k]?.getD #[]` and pipe notation | Lean (`lean`) | production | allow comment |
+| D11 | No `Array.toList` followed by `List.eraseDups` and `List.length` solely to count distinct entries | Lean (`lean`) | production | allow comment |
+
+For D9, use `xs.countP predicate` when the filter covers the full array. If the filter supplies
+`start` or `stop`, count directly over that same range. For D10, update the bucket once with
+`m.alter k (fun bucket => some ((bucket.getD #[]).push v))`. For D11, use
+`(Std.HashSet.ofArray xs).size` when hashing agrees with equality. Keep `eraseDups` when callers
+need the ordered elements.
+
+The collection rules inspect elaborated expressions and their source ranges. D10 checks the exact
+map and key expressions and the standard `Std.HashMap` instance for bracket notation. Unrelated
+methods with the same names do not trigger these rules. Tools that already collect Lean information
+trees can import `ProsysLint.CollectionRules` and call
+`ProsysLint.collectionFindings stx fileMap context trees` to apply these checks to production commands.
 
 ### Exceptions
 
