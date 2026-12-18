@@ -2,6 +2,7 @@ import ProsysLintTests.Baseline
 import ProsysLintTests.Driver
 import ProsysLintTests.EnvironmentRules
 import ProsysLintTests.Fakes
+import ProsysLintTests.CollectionRules
 
 /-! The tests of the Lean linter, which `lake test` runs. -/
 
@@ -9,7 +10,7 @@ open ProsysLintTests
 
 /-- Every test of the Lean linter. -/
 def allTests : Array TestCase :=
-  syntaxRuleTests ++ environmentRuleTests ++ driverTests ++ baselineTests
+  syntaxRuleTests ++ collectionRuleTests ++ environmentRuleTests ++ driverTests ++ baselineTests
 
 /-- Runs one test and reports whether it passed. -/
 def runTest (test : TestCase) : IO Bool := do

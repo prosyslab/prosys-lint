@@ -1,6 +1,7 @@
 import Lean.Linter.Basic
 import Lean.Parser.Module
 import ProsysLint.SyntaxRules
+import ProsysLint.CollectionRules
 
 /-! The command linter that applies the syntax rules and writes their findings for each module. -/
 
@@ -84,6 +85,7 @@ def commandContext (stx : Syntax) (source : String) : CommandElabM String := do
 
 /-- Applies the syntax rules of the module scope to one declaration or command unit. -/
 private def checkUnit (stx : Syntax) (scope : Scope) (fileMap : FileMap) (resolved : Array Resolved)
+    (trees : PersistentArray InfoTree)
     : CommandElabM (Array Finding) := do
   let nodes := descendants stx
   let view : CommandView :=
@@ -95,18 +97,20 @@ private def checkUnit (stx : Syntax) (scope : Scope) (fileMap : FileMap) (resolv
       context := ← commandContext stx fileMap.source
       resolved := excludeQuotedNames nodes resolved
     }
-  return syntaxRules.filter (·.scopes.contains scope) |>.flatMap (·.check view)
+  let findings := syntaxRules.filter (·.scopes.contains scope) |>.flatMap (·.check view)
+  return findings ++ if scope == .production then collectionFindings stx fileMap view.context trees else #[]
 
 /-- Applies the syntax rules of the module scope to one command, splitting `mutual` members. -/
 def commandFindings (stx : Syntax) (scope : Scope) : CommandElabM (Array Finding) := do
   let fileMap ← getFileMap
-  let resolved := resolvedConstants (← getInfoTrees)
+  let trees ← getInfoTrees
+  let resolved := resolvedConstants trees
   if stx.isOfKind ``Lean.Parser.Command.mutual then
     let mut all := #[]
     for member in stx[1].getArgs do
-      all := all ++ (← checkUnit member scope fileMap resolved)
+      all := all ++ (← checkUnit member scope fileMap resolved trees)
     return all
-  checkUnit stx scope fileMap resolved
+  checkUnit stx scope fileMap resolved trees
 
 /-- Applies rule L2 to the module header. -/
 def headerFindings (scope : Scope) : CommandElabM (Array Finding) := do
