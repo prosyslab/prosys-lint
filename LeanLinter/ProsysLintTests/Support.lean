@@ -118,8 +118,8 @@ def lintLean (directory : FilePath) (scope : Scope) (source : String) (module : 
   let linted : LintedModule := { name := module, scope, source := path, trace := "", setup }
   let (findings, missing) ← syntaxFindings directory output #[linted]
   expectEqual "modules without findings" missing #[]
-  let rows := findings.map fun finding =>
-    (finding.rule, finding.line, ((finding.subject.splitOn "|").drop 1 |> "|".intercalate))
+  let rows := findings.map fun located =>
+    (located.finding.rule, located.finding.line, ((located.finding.subject.splitOn "|").drop 1 |> "|".intercalate))
   return rows.qsort rowBefore
 
 /-- Compiles a module into an `.olean` below the directory, which the environment layer imports. -/
@@ -141,7 +141,7 @@ def runEnvironmentRules (directory : FilePath) (request : Request) : IO (Array (
     env := #[("LEAN_PATH", some (← leanPathWith directory))]
   }
   let findings ← environmentFindings driverProcess (directory / "request.json") 2 request
-  let rows := findings.map fun finding => (finding.rule, finding.subject)
+  let rows := findings.map fun (_, reported) => (reported.rule, reported.subject)
   return rows.qsort pairBefore
 
 /-- Lists modules with one scope for an environment request. -/

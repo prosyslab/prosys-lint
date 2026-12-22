@@ -152,7 +152,7 @@ def recordedEntry (previous : Array BaselineEntry) (counts : Std.HashMap Finding
 /-- Records the environment findings with their kept reasons and returns the written entries. -/
 def writeBaseline (file : FilePath) (findings : Array PathFinding) : IO (Array BaselineEntry) := do
   let previous ← baselineEntries file
-  let environmentFindings := findings.filter (environmentRules.contains ·.rule)
+  let environmentFindings := findings.filter (environmentRules.contains ·.finding.rule)
   let counts := environmentFindings.foldl (fun counts finding => addCount counts finding.key 1) {}
   let entries := counts.keys.toArray.qsort keyBefore |>.map (recordedEntry previous counts)
   let body := ",\n".intercalate (entries.map formatEntry).toList

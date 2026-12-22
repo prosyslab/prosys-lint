@@ -143,13 +143,7 @@ def syntaxFindings (repository output : FilePath) (modules : Array LintedModule)
       let path := relativePath module.source repository
       for finding in ← recordedFindings output module.name completion do
         unless leanComments.allows (lineText lines finding.line) finding.rule do
-          findings := findings.push {
-            rule := finding.rule
-            path
-            line := finding.line
-            subject := finding.subject
-            message := finding.message
-          }
+          findings := findings.push { path, finding }
   return (findings, missing)
 
 end ProsysLintDriver

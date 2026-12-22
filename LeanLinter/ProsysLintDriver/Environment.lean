@@ -23,19 +23,8 @@ namespace ProsysLintDriver
 
 open Lean ProsysLint
 
-/-- One environment finding with the module of its declaration. -/
-structure ModuleFinding where
-  /-- The module that defines the declaration. -/
-  module : Name
-  /-- The rule identifier from the catalog. -/
-  rule : String
-  /-- The one-based line of the declaration. -/
-  line : Nat
-  /-- The declaration, then `|`, then the violating detail. -/
-  subject : String
-  /-- The explanation that the lint report shows. -/
-  message : String
-deriving ToJson
+/-- One environment finding after the module that defines its declaration. -/
+abbrev ModuleFinding := Name × Finding
 
 /-- Lists the components of a name from the root, as JSON strings and numbers. -/
 def nameComponents : Name → Array Json
@@ -600,13 +589,8 @@ def displayName (name : Name) : String :=
 
 /-- Builds a finding for a declaration. -/
 def finding (facts : DeclFacts) (rule detail message : String) : ModuleFinding :=
-  {
-    module := facts.module,
-    rule,
-    line := facts.line,
-    subject := s!"{displayName facts.name}|{detail}",
-    message
-  }
+  (facts.module,
+    { rule, line := facts.line, subject := s!"{displayName facts.name}|{detail}", message })
 
 /-- Reports whether the configuration assigns the scope to the module that defines a declaration. -/
 def Collection.inScope (collection : Collection) (scope : Scope) (facts : DeclFacts) : Bool :=

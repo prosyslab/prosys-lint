@@ -1,9 +1,10 @@
-import Lean.Data.Json
+import ProsysLint.Finding
 
 /-! The findings that the driver reports, and the allow comments that exempt a syntax finding. -/
 
 namespace ProsysLintDriver
 
+open ProsysLint
 open System (FilePath)
 
 /-- The rules that the Lean driver checks. -/
@@ -20,34 +21,30 @@ def environmentRules : Array String :=
 
 /-- One finding with the path of its source file. -/
 structure PathFinding where
-  /-- The catalog rule identifier, such as `L4`. -/
-  rule : String
   /-- The source path, relative to the directory of the configuration file. -/
   path : String
-  /-- The one-based source line. -/
-  line : Nat
-  /-- The containing declaration or command, then `|`, then the violating detail. -/
-  subject : String
-  /-- The explanation that the report shows. -/
-  message : String
+  /-- The violation in that file. -/
+  finding : Finding
 deriving BEq, Inhabited, Repr
 
 /-- Identifies the findings that one baseline entry counts. -/
 abbrev FindingKey := String × String × String
 
 /-- Returns the path, rule and subject of a finding. -/
-def PathFinding.key (finding : PathFinding) : FindingKey :=
-  (finding.path, finding.rule, finding.subject)
+def PathFinding.key (located : PathFinding) : FindingKey :=
+  (located.path, located.finding.rule, located.finding.subject)
 
 /-- Formats a finding as one report line. -/
-def PathFinding.format (finding : PathFinding) : String :=
-  s!"{finding.path}:{finding.line}: {finding.rule} [{finding.subject}] {finding.message}"
+def PathFinding.format (located : PathFinding) : String :=
+  let finding := located.finding
+  s!"{located.path}:{finding.line}: {finding.rule} [{finding.subject}] {finding.message}"
 
 /-- Orders findings by path, line and rule, as reports list them. -/
 def PathFinding.before (left right : PathFinding) : Bool :=
   left.path < right.path
   || (left.path == right.path
-    && (left.line < right.line || (left.line == right.line && left.rule < right.rule)))
+    && (left.finding.line < right.finding.line
+      || (left.finding.line == right.finding.line && left.finding.rule < right.finding.rule)))
 
 /-- Replaces string literal contents with spaces, from the state inside or outside a literal. -/
 def blankQuoted (quotes : List Char) : List Char → Option Char → Bool → List Char

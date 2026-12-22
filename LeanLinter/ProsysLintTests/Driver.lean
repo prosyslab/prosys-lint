@@ -99,7 +99,7 @@ def strictTargetsRequireWarningsAsErrors (directory : FilePath) : IO Unit := do
   let config ← loadPackageConfig configuration (directory / "app")
   let modules ← packageModules workspace.root config
   let findings ← strictTargetFindings workspace.root config modules
-  expectEqual "findings" (findings.map fun finding => (finding.path, finding.line, finding.subject))
+  expectEqual "findings" (findings.map fun located => (located.path, located.finding.line, located.finding.subject))
     #[("app/lakefile.toml", 13, "app|warningAsError")]
   let lakefile := directory / "app" / "lakefile.toml"
   let exempted :=

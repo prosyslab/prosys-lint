@@ -13,7 +13,7 @@ def reviewed : String :=
 
 /-- A finding in the fixture file. -/
 def fixtureFinding (rule subject : String) (line : Nat := 1) : PathFinding :=
-  { rule, path := "App/Fixture.lean", line, subject, message := "message" }
+  { path := "App/Fixture.lean", finding := { rule, line, subject, message := "message" } }
 
 /-- Writes a baseline with the given entries. -/
 def writeEntries (file : System.FilePath) (entries : List String) : IO Unit :=

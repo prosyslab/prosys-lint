@@ -159,11 +159,14 @@ def strictTargetFindings (package : Lake.Package) (config : PackageConfig)
     if (configComments package.configFile).allows (lineText lines line) "L9" then
       continue
     findings := findings.push {
-      rule := "L9"
       path := relativePath package.configFile config.repository
-      line
-      subject := s!"{name}|warningAsError"
-      message := "Set `leanOptions = {warningAsError = true}` so that compiler warnings fail the build."
+      finding :=
+        {
+          rule := "L9"
+          line
+          subject := s!"{name}|warningAsError"
+          message := "Set `leanOptions = {warningAsError = true}` so that compiler warnings fail the build."
+        }
     }
   return findings
 

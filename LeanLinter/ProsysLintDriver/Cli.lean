@@ -106,16 +106,11 @@ def toolPath (tools : Array (String × FilePath)) (target : String) : IO FilePat
 
 /-- Turns an environment finding into a finding at the source of its module. -/
 def environmentPathFinding (modules : Array LintedModule) (repository : FilePath)
-    (finding : ModuleFinding) : IO PathFinding := do
-  let some module := modules.find? (·.name == finding.module)
-    | throw <| IO.userError s!"the environment rules report the unlinted module {finding.module}"
-  return {
-    rule := finding.rule
-    path := relativePath module.source repository
-    line := finding.line
-    subject := finding.subject
-    message := finding.message
-  }
+    (located : ModuleFinding) : IO PathFinding := do
+  let (name, finding) := located
+  let some module := modules.find? (·.name == name)
+    | throw <| IO.userError s!"the environment rules report the unlinted module {name}"
+  return { path := relativePath module.source repository, finding }
 
 /-- The findings of a run, and the modules whose Batteries check failed. -/
 structure Results where
@@ -173,7 +168,7 @@ def runLayers (workspace : Lake.Workspace) (config : PackageConfig) (layers : Ar
     let runLinter := { cmd := (← toolPath tools runLinterTarget).toString }
     failures ←
       runBatteries runLinter workspace.root.dir (← defaultModules workspace.root) jobs progress
-  return { findings := findings.filter (!config.ignore.contains ·.rule), batteriesFailures := failures }
+  return { findings := findings.filter (!config.ignore.contains ·.finding.rule), batteriesFailures := failures }
 
 /-- Compares the findings with the baseline and returns the exit code. -/
 def check (config : PackageConfig) (results : Results) (layers : Array String) (useBaseline : Bool)
@@ -194,7 +189,7 @@ def check (config : PackageConfig) (results : Results) (layers : Array String) (
 def updateBaseline (config : PackageConfig) (results : Results) : IO UInt32 := do
   let entries ← writeBaseline config.baseline results.findings
   IO.println s!"Recorded {entries.size} environment entries in {config.baseline}."
-  let unrecorded := results.findings.filter (!environmentRules.contains ·.rule)
+  let unrecorded := results.findings.filter (!environmentRules.contains ·.finding.rule)
   for finding in unrecorded.qsort PathFinding.before do
     IO.println finding.format
   let missingReasons := entries.filter (·.reason.isNone)
