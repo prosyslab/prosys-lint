@@ -11,7 +11,7 @@ ReportCallback = Callable[[str, ast.AST | None, str, str, int | None], None]
 
 # The rules of the catalog that the Python linter reports; `lake lint` reports the Lean rules.
 PYTHON_RULES = frozenset(
-    {"L5", "L6", "L7", "L10", "L11", "L12", "E2", "E7", "E8", "E9", "E10", "D6", "D7", "D8"}
+    {"L5", "L6", "L7", "L10", "L11", "L12", "E2", "E7", "E8", "E9", "E10", "D6", "D7", "D8", "D12"}
 )
 ALLOW_COMMENT = re.compile(r"#\s*prosys-lint:\s*allow\s+([A-Z][0-9]+)\s+\S")
 

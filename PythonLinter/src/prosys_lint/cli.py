@@ -22,7 +22,7 @@ def main(arguments: list[str] | None = None) -> int:
     options = parser.parse_args(arguments)
     try:
         configuration = load_configuration(options.config)
-        paths = python_files(configuration.root, configuration.code)
+        paths = python_files(configuration.root, configuration.code.exclude)
         findings = python_findings(configuration.root, configuration.code, paths)
     except LintError as error:
         print(f"prosys-lint: {error}", file=sys.stderr)

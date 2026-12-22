@@ -21,3 +21,20 @@ def python_rule_findings(
     code = PythonCode(tuple(PurePosixPath(test) for test in tests), ())
     findings = python_findings(directory, code, [PurePosixPath(relative)])
     return sorted((item.rule, item.line, item.subject) for item in findings)
+
+
+def multi_file_findings(
+    directory: Path,
+    files: dict[str, str],
+    tests: tuple[str, ...] = ("tests",),
+) -> list[tuple[str, str, int, str]]:
+    """Writes multiple Python files and returns findings as (path, rule, line, subject)."""
+    paths: list[PurePosixPath] = []
+    for relative, source in sorted(files.items()):
+        path = directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dedent(source))
+        paths.append(PurePosixPath(relative))
+    code = PythonCode(tuple(PurePosixPath(test) for test in tests), ())
+    findings = python_findings(directory, code, paths)
+    return sorted((item.path, item.rule, item.line, item.subject) for item in findings)

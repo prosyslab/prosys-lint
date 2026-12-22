@@ -139,6 +139,7 @@ The Lean linter checks the rules in three layers:
 | D9 | No `Array.size` of `Array.filter`, including field and pipe notation | Lean (`lean`) | production | allow comment |
 | D10 | No `Std.HashMap.insert m k ((m.getD k #[]).push v)`, including `m[k]?.getD #[]` and pipe notation | Lean (`lean`) | production | allow comment |
 | D11 | No `Array.toList` followed by `List.eraseDups` and `List.length` solely to count distinct entries | Lean (`lean`) | production | allow comment |
+| D12 | No data type that repeats another one: it extends a type in use and adds fields, another type has all of its three or more field names, or it shares five or more field names with another type | Lean (`environment`), Python | production | baseline entry with `reason` (Lean), allow comment (Python) |
 
 For D9, use `xs.countP predicate` when the filter covers the full array. If the filter supplies
 `start` or `stop`, count directly over that same range. For D10, update the bucket once with
@@ -151,6 +152,18 @@ map and key expressions and the standard `Std.HashMap` instance for bracket nota
 methods with the same names do not trigger these rules. Tools that already collect Lean information
 trees can import `ProsysLint.CollectionRules` and call
 `ProsysLint.collectionFindings stx fileMap context trees` to apply these checks to production commands.
+
+D12 compares field names, including inherited ones, and not field types. Its data types are the Lean
+structures that are neither classes nor propositions, and the Python classes that declare annotated
+fields and neither define `__init__` nor derive from `Protocol`. A type is in use if production code
+mentions it outside base lists and instances; an imported Python type always is. D12 does not
+compare the fields of a type with those of its ancestors or of types with a common ancestor. The
+Lean linter compares the production modules of one Lake package. The Python linter also compares
+with the packages that `dependencies` names, and reports only the types of the repository.
+
+To fix a D12 finding, add the fields to the existing type, merge the two types or hold the existing
+type in a field. Write an exception if both types must exist, for example because one of them is a
+file format.
 
 ### Exceptions
 
@@ -183,6 +196,8 @@ baseline entries.
 tests = ["tests"]
 # Optional: fnmatch patterns of Python files that no rule checks.
 exclude = ["tests/data/*"]
+# Optional: source directories of imported packages, such as Git submodules, for rule D12.
+dependencies = ["benchmark/src"]
 # Optional: Python rules that this repository does not check.
 ignore = []
 

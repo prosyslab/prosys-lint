@@ -16,7 +16,7 @@ import ProsysLint.SyntaxRules
 /-!
 The environment rules of the lint catalog. The driver imports the compiled modules in groups whose
 `main` definitions do not clash, each in a child process, records facts about every declaration of
-the linted modules, and then checks rules D1, D3, D4, D5 and E5 over the facts of all groups.
+the linted modules, and then checks rules D1, D3, D4, D5, D12 and E5 over the facts of all groups.
 -/
 
 namespace ProsysLintDriver
@@ -124,6 +124,10 @@ structure DeclFacts where
   doc : Option String
   /-- The one-based line where the declaration starts. -/
   line : Nat
+  /-- The fields that a structure itself declares; empty for a class and any other declaration. -/
+  fields : Array Name
+  /-- The structures that a structure directly extends; empty for a class. -/
+  parents : Array Name
 deriving ToJson, FromJson
 
 /-- The types of declarations that Lean looks up at run time by attribute or syntax kind. -/
@@ -349,6 +353,14 @@ def combinatorTargets (env : Environment) : NameSet :=
     ]
   attributes.foldl (addCombinatorTargets env) {}
 
+/-- Returns the structure information of a declaration that is a structure and not a class. -/
+def plainStructure? (env : Environment) (name : Name) : Option StructureInfo :=
+  if isClass env name then none else getStructureInfo? env name
+
+/-- Lists the fields that a structure itself declares, without the fields that hold its parents. -/
+def declaredFields (env : Environment) (info : StructureInfo) : Array Name :=
+  info.fieldNames.filter fun field => (isSubobjectField? env info.structName field).isNone
+
 /-- Records the facts of one declaration. -/
 def declarationFacts (env : Environment) (combinators : NameSet) (module : Name)
     (info : ConstantInfo)
@@ -357,6 +369,7 @@ def declarationFacts (env : Environment) (combinators : NameSet) (module : Name)
   let body := info.type.getForallBody
   let proof := (info.value? (allowOpaque := true)).map lambdaBody
   let doc ← findDocString? env name
+  let structure? := plainStructure? env name
   return {
     name
     module
@@ -376,6 +389,8 @@ def declarationFacts (env : Environment) (combinators : NameSet) (module : Name)
     aliasOf := aliasTarget? info
     doc := doc.map collapseWhitespace
     line := declarationLine env name
+    fields := (structure?.map (declaredFields env)).getD #[]
+    parents := (structure?.map (·.parentInfo.map (·.structName))).getD #[]
   }
 
 /-- The facts that one import group produces in its child process. -/
@@ -564,14 +579,11 @@ def collect (driver : IO.Process.SpawnArgs) (requestPath : System.FilePath) (job
   let rest := request.moduleNames.filter (!collection.covered.contains ·) |>.map (.other, ·)
   collectPhase driver requestPath jobs collection rest
 
-/-- Returns the declarations that the executables and the runtime registrations reach. -/
-def reachable (collection : Collection) : Std.HashSet Name :=
+/-- Returns the names that the start names reach through the facts of the linted declarations. -/
+def closure (collection : Collection) (next : DeclFacts → Array Name) (start : Array Name)
+    : Std.HashSet Name :=
   Id.run do
-    let roots :=
-      collection.facts.values.filter
-        fun facts =>
-          collection.runtime.contains facts.module && (facts.registration || facts.isInstance)
-    let mut pending := collection.seeds ++ (roots.map (·.name)).toArray
+    let mut pending := start
     let mut seen : Std.HashSet Name := {}
     while !pending.isEmpty do
       let name := pending.back?.getD .anonymous
@@ -580,8 +592,16 @@ def reachable (collection : Collection) : Std.HashSet Name :=
         continue
       seen := seen.insert name
       if let some facts := collection.facts[name]? then
-        pending := pending ++ facts.uses.filter (!seen.contains ·)
+        pending := pending ++ (next facts).filter (!seen.contains ·)
     return seen
+
+/-- Returns the declarations that the executables and the runtime registrations reach. -/
+def reachable (collection : Collection) : Std.HashSet Name :=
+  let roots :=
+    collection.facts.values.filter
+      fun facts =>
+        collection.runtime.contains facts.module && (facts.registration || facts.isInstance)
+  closure collection (·.uses) (collection.seeds ++ (roots.map (·.name)).toArray)
 
 /-- Returns the name that findings show for a declaration. -/
 def displayName (name : Name) : String :=
@@ -678,9 +698,10 @@ def duplicateDefinitions (collection : Collection) : Array ModuleFinding :=
         finding facts "D3" s!"same value as {partner}"
           "Reuse one definition instead of keeping copies with the same value."
 
-/-- Adds the constants that a declaration uses, except the declaration itself. -/
+/-- Adds the constants that a declaration uses, except itself and the structures it extends. -/
 def addUses (used : Std.HashSet Name) (facts : DeclFacts) : Std.HashSet Name :=
-  facts.uses.filter (· != facts.name) |>.foldl Std.HashSet.insert used
+  facts.uses.filter (fun use => use != facts.name && !facts.parents.contains use)
+  |>.foldl Std.HashSet.insert used
 
 /-- D4: reports reflexivity theorems that no other declaration uses. -/
 def unusedReflexivityTheorems (collection : Collection) : Array ModuleFinding :=
@@ -720,6 +741,80 @@ def aliasDefinitions (collection : Collection) : Array ModuleFinding :=
       return finding facts "E5" s!"alias of {displayName target}"
         "Call the target directly instead of adding a wrapper with the same behavior."
 
+/-- The number of fields from which a structure repeats another one that has all of them. -/
+def repeatedFields : Nat := 3
+
+/-- The number of shared fields from which two structures repeat each other. -/
+def sharedFields : Nat := 5
+
+/-- A structure with the fields and ancestors that rule D12 compares. -/
+structure DataType where
+  /-- The facts of the structure. -/
+  facts : DeclFacts
+  /-- The facts of the structure and of every linted structure that it extends. -/
+  lineage : Array DeclFacts
+  /-- The field names, including the inherited ones. -/
+  fields : Std.HashSet Name
+
+/-- Collects the ancestors and the inherited fields of a structure. -/
+def dataType (collection : Collection) (facts : DeclFacts) : DataType :=
+  let names := closure collection (·.parents) #[facts.name]
+  let lineage := names.toArray.filterMap (collection.facts[·]?) |>.filter (!·.fields.isEmpty)
+  { facts, lineage, fields := Std.HashSet.ofArray (lineage.flatMap (·.fields)) }
+
+/-- Reports whether a declaration is the data type or one of its ancestors. -/
+def DataType.descendsFrom (type : DataType) (facts : DeclFacts) : Bool :=
+  type.lineage.any (·.name == facts.name)
+
+/-- Describes how a data type extends a structure that other declarations use. -/
+def extension? (used : Std.HashSet Name) (type : DataType) : Option String := do
+  let isUsedAncestor := fun (facts : DeclFacts) =>
+    facts.name != type.facts.name && used.contains facts.name
+  let ancestor ← (type.lineage.qsort memberBefore).find? isUsedAncestor
+  return s!"extends {partnerLabel type.facts ancestor}"
+
+/-- Describes how a data type repeats an unrelated one, unless the other one is reported. -/
+def repetition? (type other : DataType) (earlier : Bool) : Option String := do
+  let shared := type.fields.toArray.countP other.fields.contains
+  if other.lineage.any type.descendsFrom then
+    none
+  else if shared >= repeatedFields && shared == type.fields.size
+      && (earlier || shared < other.fields.size) then
+    some s!"repeats the fields of {partnerLabel type.facts other.facts}"
+  else if earlier && shared >= sharedFields && shared < type.fields.size
+      && shared < other.fields.size then
+    some s!"shares {shared} fields with {partnerLabel type.facts other.facts}"
+  else
+    none
+
+/-- Reports whether a declaration implements an instance, such as a function that `deriving` adds. -/
+def implementsInstance (collection : Collection) (facts : DeclFacts) : Bool :=
+  (collection.facts[facts.name.getPrefix]?).any (·.isInstance)
+
+/-- Reports the first way in which the data type at a position repeats another one. -/
+def repeatedType? (types : Array DataType) (used : Std.HashSet Name) (entry : DataType × Nat)
+    : Option ModuleFinding := do
+  let (type, position) := entry
+  let others := types.zipIdx.filter (·.2 != position)
+  let detail ←
+    extension? used type
+    <|> others.findSome? fun (other, index) => repetition? type other (index < position)
+  return finding type.facts "D12" detail
+    "Use the existing structure, or merge the two, instead of declaring another one."
+
+/-- D12: reports production structures that extend, repeat or largely share the fields of others. -/
+def repeatedTypes (collection : Collection) : Array ModuleFinding :=
+  let written :=
+    collection.facts.values.toArray.filter
+      fun facts => collection.inScope .production facts && isWritten facts
+  let types :=
+    written.filter (fun facts => !facts.proposition && !facts.fields.isEmpty)
+    |>.qsort memberBefore
+    |>.map (dataType collection)
+  -- The functions of a derived instance mention its type even if no other code uses the type.
+  let used := written.filter (!implementsInstance collection ·) |>.foldl addUses {}
+  types.zipIdx.filterMap (repeatedType? types used)
+
 /-- Reads the skipped module list written by the parent process. -/
 def readSkipped (skippedPath : System.FilePath) : IO (Array Name) := do
   IO.ofExcept <| Json.parse (← IO.FS.readFile skippedPath) >>= fromJson? (α := Array Name)
@@ -735,6 +830,7 @@ def environmentFindings (driver : IO.Process.SpawnArgs) (requestPath : System.Fi
     ++ duplicateDefinitions collection
     ++ unusedReflexivityTheorems collection
     ++ sharedDocstrings collection
+    ++ repeatedTypes collection
     ++ aliasDefinitions collection
 
 end ProsysLintDriver

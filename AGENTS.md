@@ -27,7 +27,7 @@ Each package reads only its own section of `prosys-lint.toml`: `[[lean]]` for th
 
 1. This repository must pass its own rules. `make check` runs the Lean and Python tests, `lake lint`,
    ruff and the Python linter.
-2. A rule that both linters check (L5, L7, E2) changes in both packages in one commit, together with
+2. A rule that both linters check (L5, L7, E2, D12) changes in both packages in one commit, together with
    the catalog in `README.md`.
 3. Never duplicate a helper, type or rule. Search the repository first.
 4. Use `try` and `try`/`except` only at external boundaries (files, processes, parsing), around the

@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "path": "LeanLinter/ProsysLintDriver/Environment.lean",
+      "rule": "D12",
+      "subject": "ProsysLintDriver.GroupFacts|repeats the fields of ProsysLintDriver.Collection",
+      "count": 1,
+      "reason": "the child process sends arrays as JSON, and the collection indexes them in hash maps"
+    }
+  ]
+}

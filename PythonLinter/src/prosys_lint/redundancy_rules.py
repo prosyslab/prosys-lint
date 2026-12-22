@@ -18,7 +18,7 @@ PLAIN_ASCII_MAX = 126
 
 @dataclass(frozen=True)
 class ModuleRecord:
-    """Parsed production module retained for repository-wide D6/D7/D8 checks."""
+    """Parsed module that the repository-wide checks read."""
 
     path: PurePosixPath
     lines: list[str]

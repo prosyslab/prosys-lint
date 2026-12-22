@@ -7,7 +7,6 @@ from pathlib import Path, PurePosixPath
 
 from support import python_rule_findings
 
-from prosys_lint.config import PythonCode
 from prosys_lint.python_rules import python_files
 
 
@@ -194,8 +193,7 @@ def test_python_files_follow_git_and_exclusions(repository_tmp: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")
     (repository_tmp / ".gitignore").write_text("build/\n")
-    code = PythonCode((PurePosixPath("tests"),), ("tests/data/*",))
-    assert python_files(repository_tmp, code) == [
+    assert python_files(repository_tmp, ("tests/data/*",)) == [
         PurePosixPath("src/app/main.py"),
         PurePosixPath("tests/test_main.py"),
     ]

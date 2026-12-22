@@ -210,6 +210,10 @@ def collect_exception_hierarchy(
                             if mod_name and local not in local_symbols:
                                 reexports[f"{mod_name}.{local}"] = target
         symbol_map = {**imported_symbols, **local_symbols}
+        # Scripts import a module next to them by its file name, without the directory.
+        if path.parent not in init_dirs and mod_name != path.stem:
+            for local in symbol_map:
+                reexports.setdefault(f"{path.stem}.{local}", f"{mod_name}.{local}")
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and node.name in local_symbols:
                 bases = tuple(
@@ -221,25 +225,21 @@ def collect_exception_hierarchy(
     return ExceptionHierarchy(bases=merged, reexports=reexports, init_dirs=init_dirs)
 
 
-def is_known_subclass(sub: str, sup: str, hierarchy: ExceptionHierarchy) -> bool:
-    """Reports whether `sub` is equal to or inherits from `sup` in the resolved hierarchy."""
-    resolved_sub = hierarchy.canonical(sub)
-    resolved_sup = hierarchy.canonical(sup)
-    if resolved_sub == resolved_sup:
-        return True
+def class_ancestry(name: str, hierarchy: ExceptionHierarchy) -> set[str]:
+    """Lists a class and every class that it inherits from in the resolved hierarchy."""
     visited: set[str] = set()
-    queue = [resolved_sub]
+    queue = [hierarchy.canonical(name)]
     while queue:
         current = queue.pop()
-        if current in visited:
-            continue
-        visited.add(current)
-        for raw_parent in hierarchy.bases.get(current, ()):
-            parent = hierarchy.canonical(raw_parent)
-            if parent == resolved_sup:
-                return True
-            queue.append(parent)
-    return False
+        if current not in visited:
+            visited.add(current)
+            queue.extend(hierarchy.canonical(base) for base in hierarchy.bases.get(current, ()))
+    return visited
+
+
+def is_known_subclass(sub: str, sup: str, hierarchy: ExceptionHierarchy) -> bool:
+    """Reports whether `sub` is equal to or inherits from `sup` in the resolved hierarchy."""
+    return hierarchy.canonical(sup) in class_ancestry(sub, hierarchy)
 
 
 def _handler_exception_names(

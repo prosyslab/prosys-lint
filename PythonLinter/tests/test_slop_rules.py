@@ -2,30 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
-from textwrap import dedent
+from pathlib import Path
 
-from support import python_rule_findings
-
-from prosys_lint.config import PythonCode
-from prosys_lint.python_rules import python_findings
-
-
-def multi_file_findings(
-    directory: Path,
-    files: dict[str, str],
-    tests: tuple[str, ...] = ("tests",),
-) -> list[tuple[str, str, int, str]]:
-    """Writes multiple Python files and returns findings as (path, rule, line, subject)."""
-    paths: list[PurePosixPath] = []
-    for relative, source in sorted(files.items()):
-        path = directory / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(dedent(source))
-        paths.append(PurePosixPath(relative))
-    code = PythonCode(tuple(PurePosixPath(test) for test in tests), ())
-    findings = python_findings(directory, code, paths)
-    return sorted((item.path, item.rule, item.line, item.subject) for item in findings)
+from support import multi_file_findings, python_rule_findings
 
 
 # E7 flags silent except pass/continue, contextlib.suppress, and shutil.rmtree(ignore_errors=True).

@@ -127,12 +127,113 @@ def main : IO Unit := IO.println (Shared.runA ["a"] ++ Shared.runB ["b"])
   ]
   expectEqual "private duplicates" (expected.filter (!findings.contains ·)) #[]
 
+-- D12 reports structures that extend one in use, copy its fields or share five fields with another,
+-- and keeps a base that only its extensions use, small structures, classes and propositions.
+def environmentRulesReportRepeatedTypes (directory : FilePath) : IO Unit := do
+  compileModule directory `App.Records <| fixture r#"
+namespace Records
+
+/-- One reported inconsistency. -/
+structure Finding where
+  claim : String
+  passages : Array String
+  explanation : String
+
+/-- The model settings that every request needs. -/
+structure Provider where
+  model : String
+deriving Repr, BEq
+
+/-- A request that inspects a text. -/
+structure Inspection extends Provider where
+  text : String
+  lines : Nat
+deriving Repr, BEq
+
+/-- A request that translates a text. -/
+structure Translation extends Provider where
+  text : String
+  lines : Nat
+
+/-- A quoted claim. -/
+structure Excerpt where
+  claim : String
+  passages : Array String
+
+/-- What a report must be able to show. -/
+class Reported (α : Type) where
+  claim : α → String
+  passages : α → Array String
+  explanation : α → String
+
+/-- A finding whose parts are present. -/
+structure IsComplete (finding : Finding) : Prop where
+  claim : finding.claim ≠ ""
+  passages : finding.passages ≠ #[]
+  explanation : finding.explanation ≠ ""
+
+/-- One finished run. -/
+structure Execution where
+  model : String
+  effort : String
+  tokens : Nat
+  cost : Nat
+  commands : Nat
+  batch : String
+
+/-- Counts the findings. -/
+def count (findings : Array Finding) : Nat := findings.size
+
+end Records
+"#
+  compileModule directory `App.Report <| fixture r#"
+import App.Records
+
+namespace Report
+
+/-- A finding at a line. -/
+structure Alarm extends Records.Finding where
+  line : Nat
+
+/-- A finding under another name. -/
+private structure Issue where
+  claim : String
+  passages : List String
+  explanation : String
+
+/-- One published run. -/
+structure Run where
+  name : String
+  model : String
+  effort : String
+  tokens : Nat
+  cost : Nat
+  commands : Nat
+
+/-- Counts the issues. -/
+def count (issues : List Nat) : Nat := issues.length
+
+end Report
+"#
+  let request : Request := { executables := #[], roots := #[`App.Report], modules := #[] }
+  let modules := #[`App.Records, `App.Report]
+  let findings ←
+    runEnvironmentRules directory { request with modules := scopedModules .production modules }
+  expectEqual "D12" (findings.filter (·.1 == "D12")) #[
+    ("D12", "Report.Alarm|extends Records.Finding"),
+    ("D12", "Report.Issue|repeats the fields of Records.Finding"),
+    ("D12", "Report.Run|shares 5 fields with Records.Execution")
+  ]
+  let asTests ← runEnvironmentRules directory { request with modules := scopedModules .tests modules }
+  expectEqual "as tests" asTests #[]
+
 /-- The tests of the environment rules. -/
 def environmentRuleTests : Array TestCase :=
   #[
     { name := "environment rules report whole-program slop", run := withScratch "environment" environmentRulesReportWholeProgramSlop },
     { name := "environment rules follow the configured scope", run := withScratch "scoped" environmentRulesFollowTheConfiguredScope },
-    { name := "environment rules report private duplicates", run := withScratch "private" environmentRulesReportPrivateDuplicates }
+    { name := "environment rules report private duplicates", run := withScratch "private" environmentRulesReportPrivateDuplicates },
+    { name := "environment rules report repeated types", run := withScratch "types" environmentRulesReportRepeatedTypes }
   ]
 
 end ProsysLintTests

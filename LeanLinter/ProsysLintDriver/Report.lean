@@ -12,12 +12,12 @@ def leanRules : Array String :=
   #[
     "L1", "L2", "L3", "L4", "L5", "L7", "L8", "L9",
     "E1", "E2", "E3", "E4", "E5", "E6",
-    "D1", "D3", "D4", "D5", "D9", "D10", "D11"
+    "D1", "D3", "D4", "D5", "D9", "D10", "D11", "D12"
   ]
 
 /-- The whole-program rules, the only rules whose exceptions are baseline entries. -/
 def environmentRules : Array String :=
-  #["D1", "D3", "D4", "D5", "E5"]
+  #["D1", "D3", "D4", "D5", "D12", "E5"]
 
 /-- One finding with the path of its source file. -/
 structure PathFinding where

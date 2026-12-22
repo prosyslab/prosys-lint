@@ -17,6 +17,8 @@ class PythonCode:
     tests: tuple[PurePosixPath, ...]
     # Glob patterns, relative to the repository, of Python files that no rule checks.
     exclude: tuple[str, ...]
+    # Directories, relative to the repository, that hold the sources of imported packages.
+    dependencies: tuple[PurePosixPath, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ def load_configuration(path: Path) -> Configuration:
     table = data.get("python")
     if not isinstance(table, dict):
         raise LintError(f"{path} has no [python] table")
-    check_keys(table, {"tests", "exclude", "ignore"}, "[python]")
+    check_keys(table, {"tests", "exclude", "dependencies", "ignore"}, "[python]")
     tests = string_list(table, "tests", "[python]")
     if not tests:
         raise LintError("[python]: `tests` must name at least one test directory")
@@ -64,5 +66,8 @@ def load_configuration(path: Path) -> Configuration:
     code = PythonCode(
         tuple(PurePosixPath(directory) for directory in tests),
         string_list(table, "exclude", "[python]"),
+        tuple(
+            PurePosixPath(directory) for directory in string_list(table, "dependencies", "[python]")
+        ),
     )
     return Configuration(path.resolve().parent, code, ignore)

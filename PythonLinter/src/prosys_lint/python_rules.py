@@ -45,6 +45,7 @@ from prosys_lint.structure_rules import (
     check_complexity_evasion,
     check_nested_definition,
 )
+from prosys_lint.type_rules import repeated_type_findings
 
 NON_INTENT_COMMENT = re.compile(r"^#\s*(?:$|noqa\b|type:\s*ignore\b|pragma:\s*no\s+cover\b)")
 TEMPORARY_FUNCTIONS = {
@@ -60,24 +61,44 @@ TEMPORARY_FIXTURES = {"tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory"
 BROAD_EXCEPTIONS = {"Exception", "BaseException"}
 
 
-def python_files(repository: Path, code: PythonCode) -> list[PurePosixPath]:
+def python_files(directory: Path, exclude: tuple[str, ...] = ()) -> list[PurePosixPath]:
     """Lists the tracked and untracked Python files that Git does not ignore, minus the excluded."""
     try:
         listed = subprocess.run(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py"],
-            cwd=repository,
+            cwd=directory,
             check=True,
             capture_output=True,
             text=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:
-        raise LintError(f"cannot list Python files with git in {repository}: {error}") from error
+        raise LintError(f"cannot list Python files with git in {directory}: {error}") from error
     return sorted(
         PurePosixPath(line)
         for line in listed.stdout.splitlines()
-        if (repository / line).is_file()
-        and not any(fnmatch.fnmatchcase(line, pattern) for pattern in code.exclude)
+        if (directory / line).is_file()
+        and not any(fnmatch.fnmatchcase(line, pattern) for pattern in exclude)
     )
+
+
+def parsed_module(directory: Path, path: PurePosixPath) -> ModuleRecord:
+    try:
+        source = (directory / path).read_text()
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, SyntaxError, ValueError) as error:
+        raise LintError(f"cannot parse {directory / path}: {error}") from error
+    # `read_text` turns every line ending into `\n`, and `ast` counts only those. `splitlines`
+    # would also split on separators such as U+2028 inside a string and shift later lines.
+    return ModuleRecord(path, source.split("\n"), tree)
+
+
+def imported_modules(repository: Path, dependency: PurePosixPath) -> list[ModuleRecord]:
+    """Parses the Python files of an imported package, with paths relative to its directory."""
+    directory = repository / dependency
+    paths = python_files(directory)
+    if not paths:
+        raise LintError(f"the dependency directory {dependency} contains no Python file")
+    return [parsed_module(directory, path) for path in paths]
 
 
 def keyword_value(call: ast.Call, name: str) -> ast.expr | None:
@@ -459,36 +480,30 @@ def is_test_file(path: PurePosixPath, code: PythonCode) -> bool:
 def python_findings(
     repository: Path, code: PythonCode, paths: list[PurePosixPath]
 ) -> list[Finding]:
-    parsed: list[tuple[PurePosixPath, str, list[str], ast.Module, bool]] = []
-    for path in paths:
-        try:
-            source = (repository / path).read_text()
-            tree = ast.parse(source, filename=str(path))
-        except (OSError, SyntaxError, ValueError) as error:
-            raise LintError(f"cannot parse {path}: {error}") from error
-        # `read_text` turns every line ending into `\n`, and `ast` counts only those. `splitlines`
-        # would also split on separators such as U+2028 inside a string and shift later lines.
-        parsed.append((path, source, source.split("\n"), tree, is_test_file(path, code)))
-
-    all_trees = [tree for _, _, _, tree, _ in parsed]
-    all_modules = [(path, tree) for path, _, _, tree, _ in parsed]
-    production_records = [
-        ModuleRecord(path, lines, tree)
-        for path, _, lines, tree, test_file in parsed
-        if not test_file
+    records = [parsed_module(repository, path) for path in paths]
+    imported = [
+        record
+        for dependency in code.dependencies
+        for record in imported_modules(repository, dependency)
     ]
-    exception_hierarchy = collect_exception_hierarchy(all_modules)
+    production_records = [record for record in records if not is_test_file(record.path, code)]
+    # The modules of the repository come last, so they win over an imported module of the same name.
+    exception_hierarchy = collect_exception_hierarchy(
+        [(record.path, record.tree) for record in [*imported, *records]]
+    )
     repo_enums = collect_repo_enums(production_records)
     repo_class_fields = collect_repo_class_field_heads(production_records)
-    imported_across_repo = collect_repo_imported_names(all_trees)
+    imported_across_repo = collect_repo_imported_names([record.tree for record in records])
 
     findings: list[Finding] = []
-    for path, source, lines, tree, test_file in parsed:
+    for record in records:
+        path, tree = record.path, record.tree
+        test_file = is_test_file(path, code)
         parents = build_parent_map(tree)
         mod_name = module_name_for_path(path, exception_hierarchy.init_dirs)
         rules = PythonRules(
             path,
-            lines,
+            record.lines,
             test_file,
             parents=parents,
             exception_hierarchy=exception_hierarchy,
@@ -497,11 +512,12 @@ def python_findings(
             repo_class_fields=repo_class_fields,
         )
         if not test_file:
-            check_comments_and_banners(source, rules.report)
+            check_comments_and_banners("\n".join(record.lines), rules.report)
             check_module_declarations(path, tree, imported_across_repo, rules.report)
             check_module_duplicate_bodies(tree, rules.report)
         rules.visit(tree)
         findings.extend(rules.findings)
 
     findings.extend(repo_duplicate_findings(production_records))
+    findings.extend(repeated_type_findings(production_records, imported, exception_hierarchy))
     return findings
