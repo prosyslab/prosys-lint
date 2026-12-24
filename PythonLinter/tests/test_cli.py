@@ -35,6 +35,9 @@ ADAPTER = """\
             return open(path).read()
         except Exception:
             return None
+
+
+    print(load("port"))
     """
 
 

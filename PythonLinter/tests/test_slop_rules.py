@@ -268,7 +268,7 @@ def test_d6_reports_duplicate_bodies_docstrings_and_protocols(repository_tmp: Pa
         },
     )
     assert findings == [
-        ("src/app/a.py", "D6", 10, "<module>|duplicate body of first"),
+        ("src/app/a.py", "D6", 10, "second|duplicate body of first"),
         ("src/app/b.py", "D6", 3, "RunnerB|duplicate Protocol"),
         ("src/app/b.py", "D6", 6, "copy_of_first|duplicate docstring"),
     ]

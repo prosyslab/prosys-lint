@@ -19,6 +19,8 @@ class PythonCode:
     exclude: tuple[str, ...]
     # Directories, relative to the repository, that hold the sources of imported packages.
     dependencies: tuple[PurePosixPath, ...] = ()
+    # Dotted names of the modules and declarations that other repositories use.
+    api: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ def load_configuration(path: Path) -> Configuration:
     table = data.get("python")
     if not isinstance(table, dict):
         raise LintError(f"{path} has no [python] table")
-    check_keys(table, {"tests", "exclude", "dependencies", "ignore"}, "[python]")
+    check_keys(table, {"tests", "exclude", "dependencies", "api", "ignore"}, "[python]")
     tests = string_list(table, "tests", "[python]")
     if not tests:
         raise LintError("[python]: `tests` must name at least one test directory")
@@ -69,5 +71,6 @@ def load_configuration(path: Path) -> Configuration:
         tuple(
             PurePosixPath(directory) for directory in string_list(table, "dependencies", "[python]")
         ),
+        string_list(table, "api", "[python]"),
     )
     return Configuration(path.resolve().parent, code, ignore)

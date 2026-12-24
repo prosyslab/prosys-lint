@@ -32,7 +32,6 @@ from prosys_lint.redundancy_rules import (
     check_class_declarations,
     check_empty_field_call,
     check_module_declarations,
-    check_module_duplicate_bodies,
     check_tautologies_and_idioms,
     check_zero_arg_constant_function,
     collect_repo_class_field_heads,
@@ -44,8 +43,11 @@ from prosys_lint.structure_rules import (
     check_comments_and_banners,
     check_complexity_evasion,
     check_nested_definition,
+    check_private_access,
+    collect_private_members,
 )
 from prosys_lint.type_rules import repeated_type_findings
+from prosys_lint.usage_rules import usage_findings
 
 NON_INTENT_COMMENT = re.compile(r"^#\s*(?:$|noqa\b|type:\s*ignore\b|pragma:\s*no\s+cover\b)")
 TEMPORARY_FUNCTIONS = {
@@ -160,6 +162,7 @@ class PythonRules(ast.NodeVisitor):
         local_classes: dict[str, str],
         repo_enums: dict[str, frozenset[str]],
         repo_class_fields: dict[str, dict[str, str]],
+        repo_private_members: dict[str, frozenset[str]],
     ) -> None:
         self.path = path
         self.lines = lines
@@ -171,6 +174,9 @@ class PythonRules(ast.NodeVisitor):
         self.local_classes = local_classes
         self.repo_enums = repo_enums
         self.repo_class_fields = repo_class_fields
+        self.repo_private_members = repo_private_members
+        # The private members of the enclosing classes, which the current code may access.
+        self.private_member_stack: list[frozenset[str]] = [frozenset()]
         self.scope: list[str] = []
         self.class_depth = 0
         self.function_stack: list[str] = []
@@ -296,9 +302,13 @@ class PythonRules(ast.NodeVisitor):
                     head_fields[stmt.target.id] = head
         self.class_exact_stack.append(exact_fields)
         self.class_head_stack.append(head_fields)
+        self.private_member_stack.append(
+            self.private_member_stack[-1] | self.repo_private_members[node.name]
+        )
         if not self.test_file:
             check_class_declarations(node, self.report)
         self.generic_visit(node)
+        self.private_member_stack.pop()
         self.class_head_stack.pop()
         self.class_exact_stack.pop()
         self.class_depth -= 1
@@ -386,6 +396,13 @@ class PythonRules(ast.NodeVisitor):
         self.generic_visit(node)
 
     visit_TryStar = visit_Try
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if not self.test_file:
+            check_private_access(
+                node, self.private_member_stack[-1], self.module_aliases, self.report
+            )
+        self.generic_visit(node)
 
     def visit_Assert(self, node: ast.Assert) -> None:
         if not self.test_file:
@@ -491,6 +508,9 @@ def python_findings(
     exception_hierarchy = collect_exception_hierarchy(
         [(record.path, record.tree) for record in [*imported, *records]]
     )
+    repo_private_members = collect_private_members(
+        [record.tree for record in [*imported, *records]]
+    )
     repo_enums = collect_repo_enums(production_records)
     repo_class_fields = collect_repo_class_field_heads(production_records)
     imported_across_repo = collect_repo_imported_names([record.tree for record in records])
@@ -510,14 +530,22 @@ def python_findings(
             local_classes=local_class_symbols(tree, mod_name),
             repo_enums=repo_enums,
             repo_class_fields=repo_class_fields,
+            repo_private_members=repo_private_members,
         )
         if not test_file:
             check_comments_and_banners("\n".join(record.lines), rules.report)
             check_module_declarations(path, tree, imported_across_repo, rules.report)
-            check_module_duplicate_bodies(tree, rules.report)
         rules.visit(tree)
         findings.extend(rules.findings)
 
-    findings.extend(repo_duplicate_findings(production_records))
+    findings.extend(repo_duplicate_findings(production_records, exception_hierarchy.init_dirs))
     findings.extend(repeated_type_findings(production_records, imported, exception_hierarchy))
+    findings.extend(
+        usage_findings(
+            production_records,
+            [record for record in records if is_test_file(record.path, code)],
+            code.api,
+            exception_hierarchy.init_dirs,
+        )
+    )
     return findings

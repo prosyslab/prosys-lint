@@ -119,6 +119,7 @@ The Lean linter checks the rules in three layers:
 | L10 | No complexity-evasion expressions: nested or callable ternaries, ternary augmented assignment with an empty collection/string branch, conditional empty-dict `**{}` unpacking, single-element tuple comprehension binding, nested lambdas, multi-call tuple lambdas, identity or bare-name zero-arg eta-reducible lambdas, or lambda default arguments | Python | production | allow comment |
 | L11 | No nested `def` inside a loop, nested at function depth 2+ (excluding returned decorator factories), or mutating outer locals with `nonlocal` | Python | production | allow comment |
 | L12 | No bare `# noqa`, unreasoned `# noqa`, `# noqa` for complexity/import-cycle rules (`PLR0911`–`PLR0915`, `PLC0415`), or trailing comment-only EOF section banners | Python | production | allow comment |
+| L13 | No access to a private member (`_name`) outside the class that declares or inherits it, except through `self`, `cls`, `super()` or `type(...)` and for documented names such as `os._exit`. Imports of private names are not checked | Python | production | allow comment |
 | E1 | No `Except.toOption`, `Except.toBool`, `Except.isOk`, `.error _` alternatives, `if let .ok` or `let .ok ... \|` | Lean (`lean`) | production | allow comment |
 | E2 | `try` (in `do` blocks and as a term) and broad Python `except` only at reviewed boundaries | Lean (`lean`), Python | production (Lean), all (Python) | allow comment |
 | E3 | Lean failure assertions check the diagnostic: no negated `isOk` or `toBool`, no `.error _` alternative, no `if e.isOk then throw`, no `e.toOption.isNone` | Lean (`lean`) | tests | allow comment |
@@ -133,13 +134,16 @@ The Lean linter checks the rules in three layers:
 | D3 | No two definitions with the same normalized value | Lean (`environment`) | production, tests | baseline entry with `reason` |
 | D4 | No `rfl` theorem that no declaration uses | Lean (`environment`) | production, proofs | baseline entry with `reason` |
 | D5 | No docstring shared by two declarations | Lean (`environment`) | production | baseline entry with `reason` |
-| D6 | No duplicate normalized function/method bodies in one module, duplicate non-trivial docstrings across distinct declarations, or duplicate `Protocol` definitions | Python | production | allow comment |
+| D6 | No duplicate normalized function/method bodies, duplicate non-trivial docstrings across distinct declarations, or duplicate `Protocol` definitions | Python | production | allow comment |
 | D7 | No unused `TypeVar`/`ParamSpec`/`TypeVarTuple`, zero-arg constant-returning functions, public-as-private import aliases, mixed or split imports, class fields after methods, uninitialized `self.x: T` in `__init__`, undeclared dataclass attributes assigned in methods, empty `Field()`, or legacy `(str, Enum)` | Python | production | allow comment |
 | D8 | No tautological or redundant idioms: `a == b or a.is_relative_to(b)`, `.decode().encode()` round-trips, `x = y if c else x`, `x if x else y`, `json.dumps` on plain string literals, redundant collection wraps (`*tuple(gen)`, `join(tuple(gen))`, `len([...])`, `set(frozenset(...))`), `model_validate_json(json.dumps(...))`, comprehension shadowing a parameter, assign-then-return, tautological `next(...).attr`, unused `enumerate` element on sized sequences, or exhaustive `Enum` membership checks on typed enum values | Python | production | allow comment |
 | D9 | No `Array.size` of `Array.filter`, including field and pipe notation | Lean (`lean`) | production | allow comment |
 | D10 | No `Std.HashMap.insert m k ((m.getD k #[]).push v)`, including `m[k]?.getD #[]` and pipe notation | Lean (`lean`) | production | allow comment |
 | D11 | No `Array.toList` followed by `List.eraseDups` and `List.length` solely to count distinct entries | Lean (`lean`) | production | allow comment |
 | D12 | No data type that repeats another one: it extends a type in use and adds fields, another type has all of its three or more field names, or it shares five or more field names with another type | Lean (`environment`), Python | production | baseline entry with `reason` (Lean), allow comment (Python) |
+| D13 | Every function, class and constant at the top level of a module is used: code that runs reaches it by name, or `api` names it. A use in a test does not count | Python | production | allow comment |
+| D14 | Production code reads every field of a dataclass, unless it reads the objects as a whole, for example with `asdict` | Python | production | allow comment |
+| D15 | Some production call passes each optional parameter, and some call, in production or in a test, relies on each default | Python | production | allow comment |
 
 For D9, use `xs.countP predicate` when the filter covers the full array. If the filter supplies
 `start` or `stop`, count directly over that same range. For D10, update the bucket once with
@@ -164,6 +168,39 @@ with the packages that `dependencies` names, and reports only the types of the r
 To fix a D12 finding, add the fields to the existing type, merge the two types or hold the existing
 type in a field. Write an exception if both types must exist, for example because one of them is a
 file format.
+
+D6 compares the text of two bodies and what the names of the module stand for in them. Two functions
+that read different constants of the same name, or the `__file__` of different modules, are not
+duplicates.
+
+D13, D14 and D15 compare names and not types, so D13 and D14 miss an unused name that equals a used
+one.
+
+- D13 starts from the statements at the top level of the production modules and follows names through
+  the declarations that they reach. Names in annotations count, and so do strings that are a dotted
+  name or contain Python code with an import. A plain import does not count, but a re-export does:
+  one in an `__init__.py` or an `api` module, or one of the form `import name as name`. D13 skips
+  names such as `__version__` and `pytest_configure`, definitions with a decorator that can register
+  them, and classes that a base class registers.
+- D14 skips the types whose objects code may read as a whole. A module does so if it uses `asdict`,
+  `astuple`, `fields`, `vars`, `TypeAdapter`, `__dict__` or a function that passes its parameter on to
+  one of these. Then D14 skips the types that the module mentions and the types that these names lead
+  to: results of functions, values of constants, fields, bases and subclasses. A function without an
+  annotation of its result leads to every type that it mentions. D14 also skips classes with a base
+  outside the repository, such as Pydantic models, and dataclasses with `order=True` or with a
+  decorator that can read the fields.
+- D15 checks a function or method only if its name has one definition and every mention of it is a
+  call with visible arguments. It skips functions that a module calls when it runs as a script,
+  methods of classes with a base outside the repository, functions with a decorator that can register
+  them, and names with two leading underscores such as `__init__`. A method that calls its own name on
+  another object, such as `child.render(depth + 1)`, may call itself or an object that it wraps. Such
+  a call prevents a finding, but D15 needs another call to report the method.
+
+To fix a D13 finding, delete the declaration together with the tests that only test it. To fix a D14
+finding, delete the field and the code that fills it. Write an exception if the field decides whether
+two objects are equal or if only their `repr` shows it. To fix a D15 finding, replace the parameter by
+its default value, or let the caller that owns the value pass it; if every call passes it, remove the
+default.
 
 ### Exceptions
 
@@ -198,6 +235,10 @@ tests = ["tests"]
 exclude = ["tests/data/*"]
 # Optional: source directories of imported packages, such as Git submodules, for rule D12.
 dependencies = ["benchmark/src"]
+# Optional: modules and declarations that other repositories use, for rules D13, D14 and D15. The
+# name of a module, as imports write it, covers all its declarations and those that it imports from
+# other modules.
+api = ["package.api", "package.records.Record"]
 # Optional: Python rules that this repository does not check.
 ignore = []
 
@@ -305,6 +346,16 @@ the default targets. Up to `--jobs` modules run at a time.
 
 - D1 cannot see names that code builds from strings at run time.
 - Instances are D1 roots, so a dead type with a derived instance stays reachable.
+- D13 does not see a console script that only the package metadata names, a constant that only a
+  framework reads, a name that code builds at run time, or a use in a file that `exclude` names. List
+  such declarations in `api`. It does not check names that a tuple assignment binds or that are
+  declared below `if`, `try` or `with`.
+- D14 does not see that code outside the repository reads an object as a whole, for example `print`, a
+  JSON encoder such as `orjson` or a web framework that gets the object as a result. It also loses an
+  object that code stores in an attribute without an annotation, or that a function passes to a
+  callback, if another module reads it as a whole and does not mention its type.
+- D15 does not see a call by code outside the repository, for example `contextlib.closing` calling
+  `close()`. Write an exception for a parameter that such a protocol needs.
 - E4 accepts a size query of any collection in the conjunction, not only of the receiver of `all`.
 
 ## Development

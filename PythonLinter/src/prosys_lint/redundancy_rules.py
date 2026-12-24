@@ -4,16 +4,24 @@ from __future__ import annotations
 
 import ast
 import copy
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from prosys_lint.error_rules import module_name_for_path, resolve_relative_module
 from prosys_lint.findings import Finding, ReportCallback, allowed, line_text
 
 TYPEVAR_FACTORIES = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
 ENUM_BASES = frozenset({"Enum", "StrEnum", "IntEnum"})
 UTF8_NAMES = frozenset({"utf-8", "utf8", "utf_8"})
+# Annotations in a class body that declare no field of its instances.
+NON_FIELD_ANNOTATIONS = frozenset({"ClassVar", "InitVar", "KW_ONLY"})
+# Names that every module has, with a value of its own.
+MODULE_ATTRIBUTES = ("__doc__", "__file__", "__name__")
 PLAIN_ASCII_MIN = 32
 PLAIN_ASCII_MAX = 126
+
+FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 @dataclass(frozen=True)
@@ -23,6 +31,9 @@ class ModuleRecord:
     path: PurePosixPath
     lines: list[str]
     tree: ast.Module
+
+    def is_package(self) -> bool:
+        return self.path.name == "__init__.py"
 
 
 class _ParamNormalizer(ast.NodeTransformer):
@@ -49,7 +60,7 @@ def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     return body
 
 
-def _decorator_names(decorators: list[ast.expr]) -> set[str]:
+def decorator_names(decorators: list[ast.expr]) -> set[str]:
     names: set[str] = set()
     for decorator in decorators:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
@@ -58,6 +69,69 @@ def _decorator_names(decorators: list[ast.expr]) -> set[str]:
         elif isinstance(target, ast.Attribute):
             names.add(target.attr)
     return names
+
+
+def is_dataclass(node: ast.ClassDef) -> bool:
+    return "dataclass" in decorator_names(node.decorator_list)
+
+
+def data_fields(node: ast.ClassDef) -> list[ast.Name]:
+    """Lists the names of the annotated fields that a class itself declares."""
+    return [
+        statement.target
+        for statement in node.body
+        if isinstance(statement, ast.AnnAssign)
+        and isinstance(statement.target, ast.Name)
+        and annotation_head(statement.annotation) not in NON_FIELD_ANNOTATIONS
+    ]
+
+
+def scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
+    """Yields the statements of a module or class scope, with those below `if`, `try` or `with`."""
+    for statement in body:
+        yield statement
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for child in ast.iter_child_nodes(statement):
+            if isinstance(child, ast.stmt):
+                yield from scope_statements([child])
+            elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                yield from scope_statements(child.body)
+
+
+def declared_names(statement: ast.stmt) -> list[str]:
+    """Lists the names that a statement declares, or none if it does something else."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [statement.name]
+    if isinstance(statement, ast.TypeAlias):
+        return [statement.name.id]
+    if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+        return [statement.target.id]
+    if isinstance(statement, ast.Assign):
+        names = [target.id for target in statement.targets if isinstance(target, ast.Name)]
+        return names if len(names) == len(statement.targets) else []
+    return []
+
+
+def class_bases(classes: Iterable[ast.ClassDef]) -> dict[str, frozenset[str]]:
+    """Maps the names of classes to the names of their bases; classes of one name are merged."""
+    bases: dict[str, frozenset[str]] = {}
+    for node in classes:
+        heads = {annotation_head(base) or "" for base in node.bases}
+        bases[node.name] = bases.get(node.name, frozenset()) | heads
+    return bases
+
+
+def class_lineage(name: str, bases: dict[str, frozenset[str]]) -> set[str]:
+    """Names a class and everything that it inherits from, as far as `bases` shows it."""
+    lineage: set[str] = set()
+    waiting = [name]
+    while waiting:
+        current = waiting.pop()
+        if current not in lineage:
+            lineage.add(current)
+            waiting.extend(bases.get(current, ()))
+    return lineage
 
 
 def _is_trivial_body(body: list[ast.stmt]) -> bool:
@@ -93,7 +167,7 @@ def _is_trivial_body(body: list[ast.stmt]) -> bool:
 
 
 def _normalized_body_dump(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
-    if _decorator_names(node.decorator_list) & {"overload", "abstractmethod", "override"}:
+    if decorator_names(node.decorator_list) & {"overload", "abstractmethod", "override"}:
         return None
     body = _strip_docstring(node.body)
     if _is_trivial_body(body):
@@ -114,32 +188,6 @@ def _normalized_body_dump(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str |
     copied = copy.deepcopy(ast.Module(body=body, type_ignores=[]))
     normalized = _ParamNormalizer(mapping).visit(copied)
     return ast.dump(normalized, include_attributes=False)
-
-
-def check_module_duplicate_bodies(
-    tree: ast.Module,
-    report: ReportCallback,
-) -> None:
-    """Checks D6 (intra-module): two production functions/methods with identical normalized body."""
-    seen: dict[str, tuple[str, int]] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        signature = _normalized_body_dump(node)
-        if signature is None:
-            continue
-        first = seen.get(signature)
-        if first is None:
-            seen[signature] = (node.name, node.lineno)
-        else:
-            first_name, first_line = first
-            report(
-                "D6",
-                node,
-                f"duplicate body of {first_name}",
-                f"Body duplicates `{first_name}` (line {first_line}); reuse one implementation.",
-                None,
-            )
 
 
 def _protocol_signature(node: ast.ClassDef) -> tuple[tuple[str, tuple[str, ...], str], ...] | None:
@@ -203,9 +251,90 @@ def collect_repo_imported_names(trees: list[ast.Module]) -> set[str]:
     return imported
 
 
-def repo_duplicate_findings(records: list[ModuleRecord]) -> list[Finding]:
-    """Checks repository-wide D6: duplicate docstrings and duplicate Protocol definitions."""
+def module_bindings(record: ModuleRecord, init_dirs: frozenset[PurePosixPath]) -> dict[str, str]:
+    """Maps the names that a module imports or declares to a description of what they stand for."""
+    module = module_name_for_path(record.path, init_dirs)
+    bindings = {name: f"{module}.{name}" for name in MODULE_ATTRIBUTES}
+    for statement in scope_statements(record.tree.body):
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                bindings[alias.asname or alias.name.split(".", 1)[0]] = (
+                    alias.name if alias.asname else alias.name.split(".", 1)[0]
+                )
+        elif isinstance(statement, ast.ImportFrom):
+            source = resolve_relative_module(
+                module, record.is_package(), statement.level, statement.module
+            )
+            for alias in statement.names:
+                bindings[alias.asname or alias.name] = f"{source}.{alias.name}"
+        for name in declared_names(statement):
+            bindings[name] = f"{module}.{name}"
+    return bindings
+
+
+def used_bindings(
+    node: FunctionNode, bindings: dict[str, str], module: str, package: bool
+) -> frozenset[tuple[str, str]]:
+    """Lists the module names in the body of a function with what they stand for."""
+    parameters = {argument.arg for argument in ast.walk(node.args) if isinstance(argument, ast.arg)}
+    used: set[tuple[str, str]] = set()
+    for statement in node.body:
+        for child in ast.walk(statement):
+            if isinstance(child, ast.Name):
+                if child.id in bindings and child.id not in parameters:
+                    used.add((child.id, bindings[child.id]))
+            elif isinstance(child, ast.ImportFrom) and child.level:
+                # The same relative import reads another module in another package.
+                source = resolve_relative_module(module, package, child.level, child.module)
+                used.add((child.module or "", source or ""))
+    return frozenset(used)
+
+
+def duplicate_body_findings(
+    records: list[ModuleRecord], init_dirs: frozenset[PurePosixPath]
+) -> list[Finding]:
+    """Checks D6: a function that does the same as an earlier one.
+
+    Their normalized bodies are equal, and the module names in them stand for the same objects.
+    """
     findings: list[Finding] = []
+    seen: dict[tuple[str, frozenset[tuple[str, str]]], tuple[ModuleRecord, FunctionNode]] = {}
+    for record in records:
+        bindings = module_bindings(record, init_dirs)
+        module = module_name_for_path(record.path, init_dirs)
+        # The functions inside a reported function, which its finding covers.
+        covered: set[ast.AST] = set()
+        for node in ast.walk(record.tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node in covered:
+                continue
+            signature = _normalized_body_dump(node)
+            if signature is None:
+                continue
+            key = (signature, used_bindings(node, bindings, module, record.is_package()))
+            first_record, first = seen.setdefault(key, (record, node))
+            if first is node:
+                continue
+            covered.update(ast.walk(node))
+            if allowed(line_text(record.lines, node.lineno), "D6"):
+                continue
+            findings.append(
+                Finding(
+                    "D6",
+                    record.path.as_posix(),
+                    node.lineno,
+                    f"{node.name}|duplicate body of {first.name}",
+                    f"Body duplicates {first_record.path.as_posix()}:{first.lineno} "
+                    f"({first.name}); reuse one implementation.",
+                )
+            )
+    return findings
+
+
+def repo_duplicate_findings(
+    records: list[ModuleRecord], init_dirs: frozenset[PurePosixPath]
+) -> list[Finding]:
+    """Checks D6: duplicate bodies, docstrings and Protocol definitions in the repository."""
+    findings = duplicate_body_findings(records, init_dirs)
     doc_entries: dict[str, list[tuple[ModuleRecord, int, str, str, bool]]] = {}
     protocols: dict[
         tuple[tuple[str, tuple[str, ...], str], ...], list[tuple[ModuleRecord, ast.ClassDef]]
@@ -279,7 +408,7 @@ def _collect_docstrings_and_protocols(
                 record, child, [*scope, node.name], doc_entries, protocols
             )
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        if "override" not in _decorator_names(node.decorator_list):
+        if "override" not in decorator_names(node.decorator_list):
             doc = ast.get_docstring(node)
             if doc is not None and len(doc.strip()) >= 25:
                 is_method = bool(scope)
@@ -376,10 +505,6 @@ def check_module_declarations(
                 )
 
 
-def _is_dataclass(node: ast.ClassDef) -> bool:
-    return "dataclass" in _decorator_names(node.decorator_list)
-
-
 def _has_non_object_base(node: ast.ClassDef) -> bool:
     return any(not (isinstance(base, ast.Name) and base.id == "object") for base in node.bases)
 
@@ -458,7 +583,7 @@ def check_class_declarations(node: ast.ClassDef, report: ReportCallback) -> None
             if stmt.name in {"__init__", "__post_init__"}:
                 init_assigned.update(attr for attr, _ in _self_assigned_attrs(stmt))
 
-    if _is_dataclass(node) and not _has_non_object_base(node):
+    if is_dataclass(node) and not _has_non_object_base(node):
         known = declared_fields | init_assigned
         reported_attrs: set[str] = set()
         for stmt in node.body:

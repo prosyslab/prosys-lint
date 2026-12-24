@@ -93,19 +93,19 @@ OBJECT_DUNDER_ALLOW_METHODS = frozenset(
 
 def exception_name(
     node: ast.AST | None,
-    imported_symbols: dict[str, str] | None = None,
-    module_aliases: dict[str, str] | None = None,
+    imported_symbols: dict[str, str],
+    module_aliases: dict[str, str],
 ) -> str | None:
     """Returns a resolved dotted exception class name when the node is a Name or Attribute chain."""
     raw = _raw_dotted_name(node)
     if raw is None:
         return None
     if "." not in raw:
-        if imported_symbols and raw in imported_symbols:
+        if raw in imported_symbols:
             return imported_symbols[raw]
         return raw
     head, tail = raw.split(".", 1)
-    if module_aliases and head in module_aliases:
+    if head in module_aliases:
         return f"{module_aliases[head]}.{tail}"
     return raw
 
@@ -141,7 +141,7 @@ def module_name_for_path(path: PurePosixPath, init_dirs: frozenset[PurePosixPath
     """Derives the dotted module name of a repository Python file."""
     if path.parent in init_dirs:
         package_dir = path.parent
-        while package_dir.parent in init_dirs:
+        while package_dir.parent in init_dirs and package_dir != package_dir.parent:
             package_dir = package_dir.parent
         relative = path.relative_to(package_dir.parent)
     elif len(path.parts) > 1 and path.parts[0] in {"src", "lib"}:

@@ -200,6 +200,9 @@ def test_d12_compares_with_the_types_of_a_dependency(
                     claim: str
                     passages: list[str]
                     explanation: str
+
+
+                print(Target, StoredFinding)
                 """,
         },
     )

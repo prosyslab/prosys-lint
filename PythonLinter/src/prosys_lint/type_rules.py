@@ -12,10 +12,8 @@ from prosys_lint.error_rules import (
     module_name_for_path,
 )
 from prosys_lint.findings import Finding, allowed, line_text
-from prosys_lint.redundancy_rules import ModuleRecord, annotation_head
+from prosys_lint.redundancy_rules import ModuleRecord, annotation_head, data_fields
 
-# Annotations in a class body that declare no field of its instances.
-NON_FIELD_ANNOTATIONS = frozenset({"ClassVar", "InitVar", "KW_ONLY"})
 # A type with this many fields repeats another type that has all of them.
 REPEATED_FIELDS = 3
 # Two types that share this many field names repeat each other even if both have further fields.
@@ -43,13 +41,7 @@ def declared_fields(node: ast.ClassDef) -> frozenset[str]:
     methods = {stmt.name for stmt in node.body if isinstance(stmt, ast.FunctionDef)}
     if "Protocol" in bases or "__init__" in methods:
         return frozenset()
-    return frozenset(
-        stmt.target.id
-        for stmt in node.body
-        if isinstance(stmt, ast.AnnAssign)
-        and isinstance(stmt.target, ast.Name)
-        and annotation_head(stmt.annotation) not in NON_FIELD_ANNOTATIONS
-    )
+    return frozenset(field.id for field in data_fields(node))
 
 
 def data_types(

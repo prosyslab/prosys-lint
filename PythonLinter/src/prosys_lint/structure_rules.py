@@ -1,4 +1,4 @@
-"""Production complexity-evasion and lint-hygiene rules (L10, L11, L12)."""
+"""Production complexity-evasion, lint-hygiene and private-access rules (L10 to L13)."""
 
 from __future__ import annotations
 
@@ -6,13 +6,39 @@ import ast
 import io
 import re
 import tokenize
+from collections.abc import Iterable
 
 from prosys_lint.findings import ReportCallback
+from prosys_lint.redundancy_rules import class_bases, class_lineage, scope_statements
 
 FORBIDDEN_NOQA_CODES = frozenset({"PLR0911", "PLR0912", "PLR0913", "PLR0914", "PLR0915", "PLC0415"})
 NOQA_PREFIX = re.compile(r"#\s*noqa\b(.*)$", re.IGNORECASE)
 NOQA_CODES = re.compile(r"^\s*:\s*([A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*)(.*)$")
 EOF_BANNER = re.compile(r"^#\s*[-=]{4,}")
+# The names that a method gives to its instance, its class or its metaclass.
+OWN_RECEIVERS = frozenset({"self", "cls", "mcs"})
+# Names with a leading underscore that the standard library documents for public use.
+DOCUMENTED_MEMBERS = frozenset(
+    {
+        "_MEIPASS",
+        "_asdict",
+        "_attributes",
+        "_clear_type_cache",
+        "_create_unverified_context",
+        "_current_exceptions",
+        "_current_frames",
+        "_debugmallocstats",
+        "_exit",
+        "_field_defaults",
+        "_fields",
+        "_getframe",
+        "_getframemodulename",
+        "_is_gil_enabled",
+        "_make",
+        "_replace",
+        "_xoptions",
+    }
+)
 
 
 def _is_empty_literal(node: ast.AST) -> bool:
@@ -333,3 +359,92 @@ def check_comments_and_banners(source: str, report: ReportCallback) -> None:
                 line_number,
             )
         break
+
+
+def is_private_member(name: str) -> bool:
+    """Reports whether a name has the form of a private member and no documented meaning."""
+    return name.startswith("_") and not name.endswith("_") and name not in DOCUMENTED_MEMBERS
+
+
+def private_members(node: ast.ClassDef) -> frozenset[str]:
+    """Lists the private members that a class declares, or uses through its own receivers."""
+    names: set[str] = set()
+    for statement in scope_statements(node.body):
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(statement.name)
+            continue
+        for child in ast.walk(statement):
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                names.add(child.id)
+            # The strings of `__slots__`.
+            elif isinstance(child, ast.Constant) and isinstance(child.value, str):
+                names.add(child.value)
+    for child in ast.walk(node):
+        if (
+            isinstance(child, ast.Attribute)
+            and isinstance(child.value, ast.Name)
+            and child.value.id in OWN_RECEIVERS
+        ):
+            names.add(child.attr)
+        # `object.__setattr__(self, "_name", value)` in a frozen class.
+        elif (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "__setattr__"
+        ):
+            names.update(
+                argument.value
+                for argument in child.args
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
+            )
+    return frozenset(name for name in names if is_private_member(name))
+
+
+def collect_private_members(trees: list[ast.Module]) -> dict[str, frozenset[str]]:
+    """Maps the names of classes to their private members, inherited ones included."""
+    classes = [node for tree in trees for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    own: dict[str, frozenset[str]] = {}
+    for node in classes:
+        own[node.name] = own.get(node.name, frozenset()) | private_members(node)
+    bases = class_bases(classes)
+    return {
+        name: frozenset().union(*(own.get(item, ()) for item in class_lineage(name, bases)))
+        for name in own
+    }
+
+
+def names_imported_module(node: ast.Attribute, modules: Iterable[str]) -> bool:
+    """Reports whether an attribute is part of the dotted name of an imported module."""
+    path = ast.unparse(node)
+    return any(module == path or module.startswith(f"{path}.") for module in modules)
+
+
+def check_private_access(
+    node: ast.Attribute,
+    enclosing_members: frozenset[str],
+    imported_modules: Iterable[str],
+    report: ReportCallback,
+) -> None:
+    """Checks L13: an access to a private member of another class or module."""
+    if (
+        not is_private_member(node.attr)
+        or node.attr in enclosing_members
+        or names_imported_module(node, imported_modules)
+    ):
+        return
+    receiver = node.value
+    if isinstance(receiver, ast.Name) and receiver.id in OWN_RECEIVERS:
+        return
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id in {"super", "type"}
+    ):
+        return
+    report(
+        "L13",
+        node,
+        f"private {node.attr}",
+        "Use a public operation of the owner, or move this code into the owner.",
+        None,
+    )
